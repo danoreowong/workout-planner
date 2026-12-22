@@ -1,5 +1,5 @@
 // Runs the built Worker in workerd with a real D1 schema. Hevy and intervals.icu are faked: nothing leaves the machine.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -26,7 +26,7 @@ async function start(bindings: Record<string, string> = configured) {
     },
   } as any));
   const db = await mf.getD1Database("DB");
-  const sql = readFileSync("migrations/0001_accounts.sql", "utf8").replace(/^--.*$/gm, "");
+  const sql = readdirSync("migrations").sort().map(file => readFileSync(`migrations/${file}`, "utf8")).join("\n").replace(/^--.*$/gm, "");
   for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
 }
 beforeEach(async () => { calls = []; reply = standard; await start(); });
@@ -34,17 +34,19 @@ afterEach(() => mf.dispose());
 
 class Browser {
   cookies = new Map<string, string>();
-  async send(path: string, init: { method?: string; origin?: string } = {}) {
+  async send(path: string, init: { method?: string; origin?: string; form?: Record<string, string | string[]> } = {}) {
     const headers: Record<string, string> = { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") };
     if (init.origin) headers.Origin = init.origin;
-    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, redirect: "manual" });
+    const body = init.form && new URLSearchParams(Object.entries(init.form).flatMap(([name, value]) => [value].flat().map(v => [name, v]))).toString();
+    if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
+    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, body, redirect: "manual" });
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = line.match(/^([^=]+)=([^;]*)/)!;
       if (line.includes("Max-Age=0")) this.cookies.delete(name); else this.cookies.set(name, value);
     }
     return { status: response.status, location: response.headers.get("Location"), headers: response.headers, text: await response.text() };
   }
-  post = (path: string, origin = ORIGIN) => this.send(path, { method: "POST", origin });
+  post = (path: string, origin = ORIGIN, form?: Record<string, string | string[]>) => this.send(path, { method: "POST", origin, form });
   async begin(provider: string) {
     const to = new URL((await this.send(`/auth/${provider}`)).location!);
     return { to, state: to.searchParams.get("state")! };
@@ -222,5 +224,131 @@ describe("clean-up and page safety", () => {
     expect(r.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
     expect(r.headers.get("Referrer-Policy")).toBe("same-origin");
     expect(r.headers.get("Cache-Control")).toBe("no-store");
+  });
+});
+
+const TEMPLATES = [
+  { id: "SQUAT001", title: "Squat (Barbell)", type: "weight_reps" }, { id: "PULLUP01", title: "Pull Up", type: "reps_only" },
+  { id: "PULLUP02", title: "Pull Up (Weighted)", type: "bodyweight_weighted" }, { id: "BSSBAR01", title: "Bulgarian Split Squat (Barbell)", type: "weight_reps" },
+  { id: "BSSDB001", title: "Bulgarian Split Squat (Dumbbell)", type: "weight_reps" }, { id: "PLANK001", title: "Plank", type: "duration" },
+];
+const gym = (description: string, more = {}) => ({ id: 1, category: "WORKOUT", type: "WeightTraining", name: "Strength A", start_date_local: "2027-01-05T00:00:00", moving_time: 2400, description, ...more });
+function serve(events: unknown[], templates = TEMPLATES) {
+  reply = call => {
+    const url = new URL(call.url);
+    if (url.hostname === "intervals.icu" && url.pathname.endsWith("/events")) return Response.json(events);
+    if (url.pathname === "/v1/exercise_templates") {
+      const page = Number(url.searchParams.get("page"));
+      return Response.json({ page, page_count: 2, exercise_templates: page === 1 ? templates.slice(0, 3) : templates.slice(3) });
+    }
+    if (url.pathname === "/v1/workouts") return Response.json({ workouts: [{ exercises: [{ exercise_template_id: "BSSDB001" }] }] });
+    return standard(call);
+  };
+}
+async function connected() {
+  const b = new Browser(); await b.connect("hevy"); await b.connect("intervals"); calls = [];
+  return b;
+}
+
+describe("your gym sessions", () => {
+  it("lists planned gym sessions, soonest first, and nothing else on the calendar", async () => {
+    serve([gym("- Squat 60 kg 3×5", { name: "Later", start_date_local: "2027-01-09T00:00:00" }), gym("- Squat 100 kg 3×5\n- Squat 100 3×5"), gym("", { type: "Ride", name: "Sweet spot" }), gym("", { category: "NOTE", name: "A note" })]);
+    const page = (await (await connected()).send("/sessions")).text;
+    expect(page.indexOf("Strength A")).toBeGreaterThan(0);
+    expect(page.indexOf("Later")).toBeGreaterThan(page.indexOf("Strength A"));
+    expect(page).not.toContain("Sweet spot"); expect(page).not.toContain("A note");
+    expect(page).toContain("Tue 5 Jan");
+    expect(page).toContain("3 sets of 5 at 100 kg");
+    expect(page).toContain("1 exercise needs a match, 1 line couldn't be read");
+    const asked = new URL(calls.find(c => c.url.includes("/events"))!.url);
+    expect(asked.pathname).toBe("/api/v1/athlete/0/events");
+    expect(Date.parse(asked.searchParams.get("newest")!) - Date.parse(asked.searchParams.get("oldest")!)).toBe(14 * 86_400_000);
+  });
+  it("suggests exercises, asks once, then remembers and stops reading Hevy's list", async () => {
+    serve([gym("- Squat 60 kg 3×5\n- Bulgarian split squat 10 kg 2×8 per leg\n- Pull-ups 3×5\n- Pull-ups +10 kg 3×5\n- Cossack squat 12 kg 2×6")]);
+    const b = await connected(), page = (await b.send("/sessions")).text;
+    expect(page).toContain('<option value="SQUAT001" selected>');
+    expect(page).toContain('<option value="BSSDB001" selected>'); // used in a recent workout, so ahead of the barbell version
+    expect(page).toContain('<option value="PULLUP01" selected>');
+    expect(page).toContain('<option value="PULLUP02" selected>');
+    expect(page.match(/selected/g)).toHaveLength(4); // "Cossack squat" is offered squats but nothing is chosen for them
+    const saved = await b.post("/matches", ORIGIN, {
+      name: ["Squat", "Bulgarian split squat", "Pull-ups", "Pull-ups", "Cossack squat"], kind: ["weight", "weight", "reps", "weight", "weight"],
+      pick: ["SQUAT001", "BSSDB001", "PULLUP01", "PULLUP02", ""], other: ["", "", "", "", "squat (barbell)"],
+    });
+    expect(saved.location).toBe("/sessions?notice=saved");
+    calls = [];
+    const after = (await b.send(saved.location!)).text;
+    expect(after).toContain("Matches saved."); expect(after).toContain("<p>Ready</p>"); expect(after).not.toContain("Match your exercises");
+    expect(calls.map(c => new URL(c.url).hostname)).toEqual(["intervals.icu"]);
+    expect(await rows("SELECT name_key, kind, template_id FROM matches ORDER BY name_key, kind")).toEqual([
+      { name_key: "bulgarian split squat", kind: "weight", template_id: "BSSDB001" }, { name_key: "cossack squat", kind: "weight", template_id: "SQUAT001" },
+      { name_key: "pull up", kind: "reps", template_id: "PULLUP01" }, { name_key: "pull up", kind: "weight", template_id: "PULLUP02" }, { name_key: "squat", kind: "weight", template_id: "SQUAT001" },
+    ]);
+    expect((await b.post("/matches/forget", ORIGIN, { key: "squat", kind: "weight" })).location).toBe("/sessions?notice=forgotten");
+    expect((await b.send("/sessions")).text).toContain("1 exercise needs a match");
+    await b.post("/account/delete");
+    expect(await rows("SELECT * FROM matches")).toEqual([]);
+  });
+  it("only saves real exercises that fit the sets", async () => {
+    serve([gym("- Pull-ups +10 kg 3×5")]);
+    const b = await connected();
+    for (const choice of [{ pick: "PULLUP01", other: "" }, { pick: "MADEUP01", other: "" }, { pick: "", other: "Nonsense" }, { pick: "", other: "" }]) {
+      expect((await b.post("/matches", ORIGIN, { name: "Pull-ups", kind: "weight", ...choice })).location).toBe("/sessions?notice=some");
+    }
+    expect((await b.post("/matches", ORIGIN, { name: "Pull-ups", kind: "other", pick: "PULLUP02", other: "" })).location).toBe("/sessions?notice=some");
+    expect((await b.post("/matches", "https://elsewhere.test", { name: "Pull-ups", kind: "weight", pick: "PULLUP02", other: "" })).status).toBe(403);
+    expect(await rows("SELECT * FROM matches")).toEqual([]);
+  });
+  it("shows text from the calendar and Hevy as text, never as HTML", async () => {
+    serve([gym('- <img src=x> 60 kg 3×5, <b>bold</b>\n- "><script> 3', { name: "<script>alert(1)</script>" })], [...TEMPLATES, { id: '"><i>', title: "<i>Custom img</i>", type: "weight_reps" }]);
+    const page = (await (await connected()).send("/sessions")).text;
+    for (const bad of ["<script", "<img src=x", "<b>bold", "<i>"]) expect(page).not.toContain(bad);
+  });
+  it("says so when there's nothing planned, and needs both connections", async () => {
+    serve([]);
+    const b = await connected();
+    expect((await b.send("/sessions")).text).toContain("no gym sessions on your intervals.icu calendar");
+    expect((await new Browser().send("/sessions")).location).toBe("/?notice=sign_in_first");
+    await b.post("/disconnect/intervals");
+    expect((await b.send("/sessions")).location).toBe("/");
+  });
+  it("offers a way back when access has ended, and says when a service is down", async () => {
+    const b = await connected();
+    reply = () => new Response(null, { status: 401 });
+    expect((await b.send("/sessions")).text).toContain('href="/auth/intervals"');
+    reply = () => new Response(null, { status: 503 });
+    expect((await b.send("/sessions")).status).toBe(502);
+    serve([gym("- Squat 60 kg 3×5")]);
+    const working = reply;
+    reply = call => call.url.includes("hevyapp.com") ? new Response(null, { status: 401 }) : working(call);
+    expect((await b.send("/sessions")).text).toContain('href="/auth/hevy"');
+  });
+});
+
+describe("renewing the Hevy token", () => {
+  const expire = async () => (await mf.getD1Database("DB")).prepare("UPDATE connections SET expires_at = 1 WHERE provider = 'hevy'").run();
+  const renewals = () => calls.filter(c => c.url === "https://hevy.com/api/token");
+  it("uses each refresh token once, even when pages load together, and saves the new one encrypted", async () => {
+    const b = await connected(); await expire();
+    serve([gym("- Squat 60 kg 3×5")]);
+    const working = reply;
+    reply = call => call.url === "https://hevy.com/api/token" ? Response.json({ access_token: "hevy-access-2", refresh_token: "hevy-refresh-2", expires_in: 3600, user_id: "hevy-user-1" }) : working(call);
+    const pages = await Promise.all([b.send("/sessions"), b.send("/sessions"), b.send("/sessions")]);
+    expect(pages.map(p => p.status)).toEqual([200, 200, 200]);
+    expect(renewals()).toHaveLength(1);
+    expect(Object.fromEntries(new URLSearchParams(renewals()[0].body))).toEqual({ grant_type: "refresh_token", refresh_token: "hevy-refresh", client_id: "hevy-id", client_secret: "hevy-secret" });
+    expect(new Set(calls.filter(c => c.url.includes("hevyapp.com")).map(c => c.auth))).toEqual(new Set(["Bearer hevy-access-2"]));
+    expect(JSON.stringify(await rows("SELECT * FROM connections"))).not.toContain("hevy-refresh");
+    await expire(); await b.send("/sessions");
+    expect(new URLSearchParams(renewals()[1].body).get("refresh_token")).toBe("hevy-refresh-2");
+  });
+  it("asks the person to connect again when Hevy refuses, and keeps their account", async () => {
+    const b = await connected(); await expire();
+    serve([gym("- Squat 60 kg 3×5")]);
+    const working = reply;
+    reply = call => call.url === "https://hevy.com/api/token" ? Response.json({ error: "invalid_grant" }, { status: 400 }) : working(call);
+    expect((await b.send("/sessions")).text).toContain("Connect Hevy again");
+    expect(await rows("SELECT * FROM connections")).toHaveLength(2);
   });
 });

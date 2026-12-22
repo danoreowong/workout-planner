@@ -8,7 +8,7 @@ export type PlannedSet = {
   repRange: { start: number; end: number } | null;
   seconds: number | null;
 };
-export type PlannedExercise = { name: string; notes: string; sets: PlannedSet[]; restSeconds: number | null; superset: string | null };
+export type PlannedExercise = { name: string; notes: string; sets: PlannedSet[]; restSeconds: number | null; superset: string | null; unit: "kg" | "lb" };
 export type Problem = { line: string; reason: string };
 export type Plan = { exercises: PlannedExercise[]; notes: string[]; problems: Problem[] };
 
@@ -172,7 +172,7 @@ function readExercise(line: string): PlannedExercise | null {
   const name = tidy(head);
   if (!/\p{L}/u.test(name)) throw new Unclear("There is no exercise name.");
   cues.push(tail);
-  return { name, notes: cues.map(tidy).filter(Boolean).join(", "), sets: [...warmups(warmup, lb), ...sets], restSeconds, superset: prefix?.[1] ?? null };
+  return { name, notes: cues.map(tidy).filter(Boolean).join(", "), sets: [...warmups(warmup, lb), ...sets], restSeconds, superset: prefix?.[1] ?? null, unit: lb ? "lb" : "kg" };
 }
 
 function group(match: RegExpExecArray, weightKg: number | null): PlannedSet[] {

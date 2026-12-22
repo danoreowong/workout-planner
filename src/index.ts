@@ -1,8 +1,11 @@
 import { asset } from "./assets";
 import { randomToken, sameSecret } from "./crypto";
-import { authorizeUrl, exchangeCode, isReady, revokeIntervals, type Provider } from "./providers";
-import { accessToken, cleanUp, deleteUser, endSession, removeConnection, saveConnection, SESSION_DAYS, signIn, userForSession, type User } from "./store";
-import { homePage, messagePage, privacyPage, type Notice } from "./pages";
+import { canHold, KINDS, nameKey, suggest, unmatched, type Kind, type Match } from "./match";
+import { readPlan } from "./plan";
+import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
+import { exercises, plannedSessions, recentlyUsed } from "./sources";
+import { accessToken, cleanUp, currentToken, deleteUser, endSession, forgetMatch, readMatches, removeConnection, saveConnection, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
+import { accessEndedPage, homePage, messagePage, privacyPage, sessionsPage, type Notice } from "./pages";
 
 const SESSION = "__Host-session";
 const stateCookie = (provider: Provider) => `__Host-oauth-${provider}`;
@@ -12,7 +15,11 @@ export default {
     try {
       return secure(await route(request, env));
     } catch (error) {
+      if (error instanceof AccessEnded) return secure(accessEndedPage(error.provider));
       log("request_failed", { path: new URL(request.url).pathname, error });
+      if (error instanceof ProviderError || (error instanceof Error && error.name === "TimeoutError")) {
+        return secure(messagePage("Couldn't reach Hevy or intervals.icu", "One of them didn't answer properly. Nothing was changed. Please try again in a minute.", 502));
+      }
       return secure(messagePage("Something went wrong", "That didn't work, and nothing was changed in Hevy. Please try again.", 500));
     }
   },
@@ -30,6 +37,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") return homePage(env, await user(), searchParams.get("notice"));
     if (pathname === "/privacy") return privacyPage(env);
+    if (pathname === "/sessions") {
+      const current = await user();
+      if (!current) return goHome("sign_in_first");
+      if (!current.connected.includes("intervals")) return redirect("/");
+      return showSessions(env, current, todayFor(request), searchParams.get("notice"));
+    }
     const file = asset(new URL(request.url));
     if (file) return file;
     const auth = pathname.match(/^\/auth\/(hevy|intervals)(\/callback)?$/);
@@ -42,13 +55,19 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete"].includes(pathname)) {
+  if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches", "/matches/forget"].includes(pathname)) {
     if (request.headers.get("Origin") !== env.APP_ORIGIN) return messagePage("Request blocked", "That request didn't come from this site.", 403);
     const current = await user();
     if (!session || !current) return goHome("sign_in_first", [clear(SESSION)]);
     if (pathname === "/sign-out") {
       await endSession(env, session);
       return goHome("signed_out", [clear(SESSION)]);
+    }
+    if (pathname === "/matches") return saveChoices(env, current, await readForm(request));
+    if (pathname === "/matches/forget") {
+      const form = await readForm(request);
+      await forgetMatch(env, current.id, form.get("key") ?? "", form.get("kind") ?? "");
+      return redirect("/sessions?notice=forgotten");
     }
     await revoke(env, current);
     if (pathname === "/disconnect/intervals") {
@@ -60,6 +79,47 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   return messagePage("Page not found", "There's nothing at this address.", 404);
+}
+
+async function showSessions(env: Env, user: User, today: string, notice: string | null): Promise<Response> {
+  const [planned, matches] = await Promise.all([currentToken(env, user.id, "intervals").then(token => plannedSessions(token, today)), readMatches(env, user.id)]);
+  const sessions = planned.map(session => ({ session, plan: readPlan(session.description) }));
+  const missing = unmatched(sessions.flatMap(({ plan }) => plan.exercises), matches).slice(0, MAX_CHOICES);
+  if (!missing.length) return sessionsPage({ sessions, matches, toMatch: [], templates: [], notice });
+  const token = await currentToken(env, user.id, "hevy");
+  const [templates, used] = await Promise.all([exercises(token), recentlyUsed(token)]);
+  const suggestions = suggest(missing, templates, used);
+  return sessionsPage({ sessions, matches, toMatch: missing.map((item, i) => ({ ...item, suggestion: suggestions[i] })), templates, notice });
+}
+
+const MAX_CHOICES = 40;
+
+/** Each choice is checked against the person's own Hevy list, so only a real exercise that fits the sets is ever saved. */
+async function saveChoices(env: Env, user: User, form: URLSearchParams): Promise<Response> {
+  const [names, kinds, picks, others] = ["name", "kind", "pick", "other"].map(field => form.getAll(field));
+  const templates = await exercises(await currentToken(env, user.id, "hevy"));
+  const matches: Match[] = [];
+  let refused = names.length > MAX_CHOICES;
+  for (const [i, name] of names.slice(0, MAX_CHOICES).entries()) {
+    const kind = kinds[i] as Kind, key = nameKey(name), typed = others[i]?.trim().toLowerCase();
+    if (!typed && !picks[i]) continue;
+    const template = templates.find(({ id, title }) => typed ? title.toLowerCase() === typed : id === picks[i]);
+    if (template && key && key.length <= 200 && KINDS.includes(kind) && canHold(template, kind)) matches.push({ key, kind, templateId: template.id, title: template.title });
+    else refused = true;
+  }
+  await saveMatches(env, user.id, matches);
+  return redirect(`/sessions?notice=${refused || !matches.length ? "some" : "saved"}`);
+}
+
+/** Today where the person is, going by the time zone Cloudflare works out for the request. Not stored. */
+function todayFor(request: Request): string {
+  const format = (timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
+  try { return format((request.cf?.timezone as string | undefined) ?? "UTC"); } catch { return format("UTC"); }
+}
+
+async function readForm(request: Request): Promise<URLSearchParams> {
+  if (Number(request.headers.get("Content-Length") ?? Infinity) > 64 * 1024) throw new Error("form too large");
+  return new URLSearchParams(await request.text());
 }
 
 function startAuth(env: Env, provider: Provider): Response {

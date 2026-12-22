@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readPlan, type PlannedSet } from "../src/plan";
-import { nameKey, toRoutine, unmatched } from "../src/routine";
+import { type Match } from "../src/match";
+import { toRoutine } from "../src/routine";
 
 // Compact form: "w40x10" is a warm-up, "35x8-10" a rep range, "-x45s" a timed set with no weight.
 const compact = (set: PlannedSet) =>
@@ -93,10 +94,10 @@ describe("reading a session", () => {
 });
 
 describe("building the Hevy routine", () => {
-  const templates = new Map([["squat", "SQUAT001"], ["pulldown", "PULL0001"], ["face pull", "FACE0001"]]);
+  const matches = new Map([["squat", "SQUAT001"], ["pulldown", "PULL0001"], ["face pull", "FACE0001"]].map(([key, templateId]): [string, Match] => [`weight:${key}`, { key, kind: "weight", templateId, title: key }]));
   const session = { name: "Strength A", date: "2027-01-05", minutes: 40 };
   it("fills in every field Hevy takes", () => {
-    const routine = toRoutine(readPlan(SESSION), session, templates);
+    const routine = toRoutine(readPlan(SESSION), session, matches);
     expect(routine.title).toBe("Strength A – Tue 5 Jan");
     expect(routine.notes).toBe("~40 min\nEasy week: volume down.\nMobility\nNext week, 115 kg 3×3.\nSynced from intervals.icu, 5 Jan");
     const none = { distance_meters: null, custom_metric: null, duration_seconds: null };
@@ -110,13 +111,7 @@ describe("building the Hevy routine", () => {
     expect(routine.exercises[1]).toMatchObject({ superset_id: 0, pinned_notes: [{ content: "light on the left" }], sets: [{ reps: null, rep_range: { start: 8, end: 10 } }, {}] });
     expect(routine.exercises[2]).toMatchObject({ exercise_template_id: "FACE0001", superset_id: null, rest_seconds: 90 });
   });
-  it("won't build with an exercise that has no match, and asks about each name once", () => {
-    const plan = readPlan("- Squat 60 kg 3×5\n- Row 40 kg 3×8\n- row 40 kg 1×12");
-    expect(unmatched(plan, templates)).toEqual(["Row"]);
-    expect(() => toRoutine(plan, session, templates)).toThrow("No Hevy exercise for: Row");
-  });
-  it("treats small differences in a name as the same exercise", () => {
-    expect(nameKey("Face Pulls ")).toBe(nameKey("face-pull"));
-    expect(nameKey("Bench press")).toBe("bench press");
+  it("won't build with an exercise that has no match", () => {
+    expect(() => toRoutine(readPlan("- Squat 60 kg 3×5\n- Row 40 kg 3×8"), session, matches)).toThrow("No Hevy exercise for: Row");
   });
 });

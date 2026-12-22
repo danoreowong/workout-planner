@@ -46,6 +46,18 @@ button.danger{background:none;border-color:var(--danger);color:var(--danger)}
 .split{border-top:1px solid var(--line);padding:1.25rem 0 1.5rem}
 .split h2{margin-bottom:.5rem}
 .split>:last-child>:last-child,.split>:last-child{margin-bottom:0}
+h3{font-size:1.3125rem;line-height:1.3;font-weight:600;margin:0 0 .15rem}
+fieldset{border:0;padding:0;margin:0 0 1.75rem;max-width:30rem;min-width:0}
+legend{padding:0;font-weight:600;font-size:1.25rem}
+legend span{font-weight:400;font-size:1rem;color:var(--soft)}
+label{display:block;margin:.25rem 0 .2rem;color:var(--soft);font-size:1rem}
+select,input{font:inherit;width:100%;padding:.55rem .6rem;border:2px solid var(--steel);border-radius:4px;background:var(--ground);color:var(--ink)}
+fieldset details{margin-top:.25rem}
+.split>details{margin-top:0}
+.split>details>summary{padding-top:0}
+.saved{list-style:none;padding:0}
+.saved li{display:flex;justify-content:space-between;align-items:center;gap:1rem}
+.saved button{padding:.25rem .7rem}
 summary{cursor:pointer;padding:.5rem 0}
 details{margin-top:.75rem}
 article h2{margin:2.25rem 0 .4rem}
@@ -60,6 +72,7 @@ footer p{margin-bottom:.4rem}
 main{padding-block:4.5rem 5rem}
 .split{display:grid;grid-template-columns:14rem 1fr;column-gap:2rem}
 .split h2{margin:0}
+.session h2{line-height:1.7rem}
 .ends,.example li{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);column-gap:1.5rem}
 .ends p{margin:0 0 .5rem}
 .key{display:none}
