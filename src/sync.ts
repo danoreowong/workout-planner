@@ -1,5 +1,6 @@
 import { AccessEnded, ProviderError } from "./providers";
-import { readRoutine, readSlot, sendRoutine, type Slot } from "./send";
+import { sessionTitle } from "./routine";
+import { markOutOfDate, readRoutine, readSlot, sendRoutine, type Slot } from "./send";
 import { prepare, surprisesIn } from "./session";
 import { plannedSessions, recentWork, type LoggedWorkout } from "./sources";
 import { currentToken, readMatches } from "./store";
@@ -7,7 +8,7 @@ import { currentToken, readMatches } from "./store";
 // Keeps the routine on the next planned session. Webhooks, the new-day check and "Sync now" only mark someone as due;
 // one place does the work, so a missed or repeated message can't leave things half done.
 
-/** Why auto-sync is waiting for the person. Nothing is written to Hevy in any of these cases. */
+/** Why auto-sync is waiting for the person. No session is written to Hevy in any of these cases. */
 export type Held = "match" | "problem" | "surprise" | "edited" | "deleted" | "access" | "failed";
 export type SyncState = { auto: boolean; syncedAt: number | null; held: Held | null; due: boolean };
 
@@ -82,12 +83,15 @@ async function syncOnce(env: Env, userId: string, today: string): Promise<Held |
   if (!next) return null;
   const { plan, routine, hash } = await prepare(next, matches);
   if (slot.eventId === next.id && slot.sentHash === hash && hash) return null;
-  if (!routine) return plan.exercises.length ? "match" : "problem";
-  if (plan.problems.length) return "problem";
-  if (surprisesIn(plan, matches, recent).length) return "surprise";
   const current = await readRoutine(token, slot.routineId);
   if (!current) return "deleted";
-  if (slot.eventId === next.id && current.hash !== slot.hevyHash) return "edited";
+  const edited = current.hash !== slot.hevyHash;
+  const held = !routine ? plan.exercises.length ? "match" : "problem" : plan.problems.length ? "problem" : surprisesIn(plan, matches, recent).length ? "surprise" : null;
+  if (held || !routine) {
+    if (!edited && slot.sentHash) await markOutOfDate(env, userId, token, current, sessionTitle(next));
+    return held;
+  }
+  if (edited && slot.eventId === next.id) return "edited";
   const outcome = await sendRoutine(env, userId, token, next, routine, { existingOnly: true });
   if (outcome === "gone") return "deleted";
   if (outcome !== "sent") throw new ProviderError(`send is ${outcome}`);

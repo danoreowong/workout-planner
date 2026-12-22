@@ -19,7 +19,7 @@ export async function readSlot(env: Env, userId: string): Promise<Slot | null> {
 /** Changes whenever anything that would be written to Hevy changes. */
 export const fingerprint = (routine: HevyRoutine) => sha256(JSON.stringify(routine));
 
-export type HevyCopy = { id: string; title: string; folderId: number | null; createdAt: number; hash: string };
+export type HevyCopy = { id: string; title: string; folderId: number | null; createdAt: number; hash: string; exercises: Page[] };
 
 async function toCopy(value: unknown): Promise<HevyCopy | null> {
   const inner = value && typeof value === "object" && "routine" in value ? (value as Page).routine : value;
@@ -31,7 +31,7 @@ async function toCopy(value: unknown): Promise<HevyCopy | null> {
   ]);
   return {
     id: routine.id, title: routine.title, folderId: typeof routine.folder_id === "number" ? routine.folder_id : null,
-    createdAt: Date.parse(String(routine.created_at)) || 0, hash: await sha256(JSON.stringify(exercises)),
+    createdAt: Date.parse(String(routine.created_at)) || 0, hash: await sha256(JSON.stringify(exercises)), exercises: list(routine.exercises),
   };
 }
 
@@ -53,6 +53,35 @@ export async function listRoutines(token: string, pages = 3): Promise<HevyCopy[]
     if (page >= Number(data.page_count)) break;
   }
   return found;
+}
+
+/**
+ * Renames the routine when auto-sync can't fill it, so an old session isn't mistaken for the next one. The exercises stay as they are.
+ * Only for a routine that hasn't been edited, so writing back what was read can't lose anything of the person's.
+ */
+export async function markOutOfDate(env: Env, userId: string, token: string, current: HevyCopy, next: string): Promise<void> {
+  const now = Date.now();
+  const claimed = await env.DB.prepare("UPDATE slots SET busy_until = ?1 WHERE user_id = ?2 AND position = 1 AND routine_id = ?3 AND coalesce(busy_until, 0) <= ?4 AND sent_hash IS NOT NULL RETURNING position")
+    .bind(now + BUSY, userId, current.id, now).first();
+  if (!claimed) return;
+  try {
+    const exercises = current.exercises.map(e => ({
+      exercise_template_id: e.exercise_template_id, superset_id: e.superset_id ?? null, rest_seconds: e.rest_seconds ?? null,
+      pinned_notes: list(e.pinned_notes).map(({ content }) => ({ content })),
+      sets: list(e.sets).map(s => ({
+        type: s.type, weight_kg: s.weight_kg ?? null, reps: s.reps ?? null, ...(s.rep_range ? { rep_range: s.rep_range } : {}),
+        duration_seconds: s.duration_seconds ?? null, distance_meters: s.distance_meters ?? null, custom_metric: s.custom_metric ?? null,
+      })),
+    }));
+    await callJson("hevy", `${HEVY}/routines/${encodeURIComponent(current.id)}`, token, "PUT", { routine: {
+      title: `Check the app before ${next}`, folder_id: current.folderId, exercises,
+      notes: `This routine is out of date. Your next session needs a quick check before it can go here: ${env.APP_ORIGIN}/sessions`,
+    } });
+    // Without a sent_hash the next good sync always writes, and this isn't done twice.
+    await env.DB.prepare("UPDATE slots SET sent_hash = NULL WHERE user_id = ? AND position = 1").bind(userId).run();
+  } finally {
+    await env.DB.prepare("UPDATE slots SET busy_until = NULL WHERE user_id = ? AND position = 1").bind(userId).run();
+  }
 }
 
 const FOLDER = "Up next";

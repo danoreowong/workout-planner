@@ -30,12 +30,14 @@ export const day = (date: string, weekday: boolean) =>
   new Intl.DateTimeFormat("en-GB", { ...(weekday && { weekday: "short" }), day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`)).replace(",", "");
 
 /** Lines the reader couldn't use stay in the notes, so nothing the person wrote is lost. Every exercise needs a match first. */
+export const sessionTitle = (session: Session) => `${session.name.trim() || "Gym session"} – ${day(session.date, true)}`;
+
 export function toRoutine(plan: Plan, session: Session, matches: Matches): HevyRoutine {
   const missing = unmatched(plan.exercises, matches);
   if (missing.length) throw new Error(`No Hevy exercise for: ${missing.map(({ name }) => name).join(", ")}`);
   const supersets = [...new Set(plan.exercises.map(exercise => exercise.superset).filter(letter => letter !== null))];
   return {
-    title: `${session.name.trim() || "Gym session"} – ${day(session.date, true)}`,
+    title: sessionTitle(session),
     notes: [...(session.minutes ? [`~${session.minutes} min`] : []), ...plan.notes, `Synced from intervals.icu, ${day(session.date, false)}`].join("\n"),
     exercises: plan.exercises.map(exercise => ({
       exercise_template_id: matchFor(exercise, matches)!.templateId,

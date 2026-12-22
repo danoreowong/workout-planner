@@ -595,17 +595,29 @@ describe("auto-sync", () => {
       { exercise_template_id: "SQUAT001", sets: [{ type: "normal", weight_kg: 100, reps: 5 }] },
     ] }];
     expect(await held("- Squat 160 kg 3×5")).toBe("surprise");
-    expect(hevy.writes).toEqual([]);
+    // The routine is renamed once and keeps its old exercises: nothing from the held session gets in.
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+    expect(hevy.routines[0]).toMatchObject({ title: "Check the app before Strength A – Tue 5 Jan", folder_id: 40, exercises: [{ pinned_notes: [{ content: "stay tight" }], sets: [{ weight_kg: 100, reps: 5 }, {}, {}] }, { sets: [{ rep_range: { start: 8, end: 10 } }, {}, {}] }] });
+    expect(hevy.routines[0].notes).toContain(`${ORIGIN}/sessions`);
+    hevy.writes = [];
     const page = (await b.send("/sessions?notice=synced")).text;
     expect(page.indexOf("On, but waiting for you.")).toBeLessThan(page.indexOf("Strength A")); expect(page).not.toContain("Synced.");
     // Sending it by hand after seeing the warning settles it.
     await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
     expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
   });
+  it("puts the session back if the line that couldn't be read is undone", async () => {
+    const { hevy } = await auto();
+    hevy.events = [tuesday("- Squat 100 kh 3×5"), friday]; await fromIntervals(); expect((await settled()).held).toBe("problem");
+    expect(hevy.routines[0].title).toContain("Check the app");
+    hevy.events = [tuesday(), friday]; await fromIntervals(); expect((await settled()).held).toBeNull();
+    expect(hevy.routines[0].title).toBe("Strength A – Tue 5 Jan"); expect(hevy.routines[0].notes).toContain("Synced from intervals.icu");
+  });
   it("carries on by itself once a missing match is chosen", async () => {
     const { hevy, b } = await auto();
     hevy.events = [tuesday("- Front loaded thing 60 kg 3×8"), friday]; await fromIntervals();
     expect((await settled()).held).toBe("match");
+    expect(hevy.routines[0].title).toContain("Check the app"); hevy.writes = [];
     await b.post("/matches", ORIGIN, { name: ["Front loaded thing"], kind: ["weight"], pick: ["SQUAT001"], other: [""] });
     expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
   });
@@ -614,6 +626,9 @@ describe("auto-sync", () => {
     const mine = hevy.routines[0]; (mine.exercises[0] as any).rest_seconds = 300;
     hevy.events = [tuesday("- Squat 102.5 kg 3×5"), friday]; await fromIntervals();
     expect((await settled()).held).toBe("edited");
+    // An edited routine isn't renamed either.
+    hevy.events = [tuesday("- Zercher carry 3×8")]; await fromIntervals();
+    expect((await settled()).held).toBe("match"); expect(mine.title).toBe("Strength A – Tue 5 Jan");
     hevy.routines = []; await fromIntervals();
     expect((await settled()).held).toBe("deleted");
     expect(hevy.writes).toEqual([]);
