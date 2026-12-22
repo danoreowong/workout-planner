@@ -54,7 +54,8 @@ export function homePage(env: Env, user: User | null, notice: string | null): Re
 function welcome(env: Env): string {
   return `<h1>Your next gym session, redy in Hevy</h1>
 <p class="lead">For people who plan their training in intervals.icu. Write gym sessions on your calendar next to your rides and runs, and the next one is waiting in Hevy as a routine.</p>
-${isReady(env, "hevy") ? `<p><a class="button" href="/auth/hevy">Continue with Hevy</a></p>` : `<p><strong>Sign-in opens soon.</strong></p>`}
+${isReady(env, "hevy") ? `<p><a class="button" href="/auth/hevy">Sign in with Hevy</a></p>` : `<p><strong>Sign-in opens soon.</strong></p>`}
+<p class="steps">You'll sign in with your Hevy account, then connect intervals.icu. There's no new account or password to set up.</p>
 ${example()}
 <section class="split">
 <h2>What to expect</h2>
@@ -93,7 +94,8 @@ function account(env: Env, user: User): string {
     : isReady(env, "intervals")
       ? `<p><strong>Not connected.</strong> Connect it so the app can read your planned gym sessions. It can't change your calendar.</p><p><a class="button" href="/auth/intervals">Connect intervals.icu</a></p>`
       : `<p><strong>Not open yet.</strong> Waiting for intervals.icu to approve this app. You'll be able to connect it here.</p>`;
-  return `<h1>Your connections</h1>
+  const next = !connected && isReady(env, "intervals");
+  return `<h1>${next ? "Now connect intervals.icu" : "Your connections"}</h1>
 <section class="split"><h2>Hevy</h2><div><p><strong>Connected.</strong> To end access from Hevy's side too, open your Hevy profile settings and find “Apps and AI plugins”.</p></div></section>
 <section class="split"><h2>intervals.icu</h2><div>${intervals}</div></section>
 <section class="split"><h2>Your account</h2><div>

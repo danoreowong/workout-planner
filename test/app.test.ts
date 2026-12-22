@@ -96,7 +96,11 @@ describe("signing in with Hevy", () => {
     expect(row.expires_at).toBeGreaterThan(Date.now() + 3_500_000);
     const everything = JSON.stringify([await rows("SELECT * FROM users"), await rows("SELECT * FROM connections"), await rows("SELECT * FROM sessions")]);
     for (const secret of ["hevy-access", "hevy-refresh", "jane", b.cookies.get("__Host-session")!]) expect(everything).not.toContain(secret);
-    expect((await b.send("/")).text).toContain("Your connections");
+    const signedIn = (await b.send("/")).text;
+    expect(signedIn).toContain("/sign-out");
+    expect(signedIn).toContain("<h1>Now connect intervals.icu</h1>");
+    await b.connect("intervals");
+    expect((await b.send("/")).text).toContain("<h1>Your connections</h1>");
   });
   it("sets protected cookies", async () => {
     const b = new Browser(), { state } = await b.begin("hevy");
@@ -168,7 +172,7 @@ describe("account controls", () => {
     const b = new Browser(); await b.connect("hevy");
     const copy = new Browser(); copy.cookies = new Map(b.cookies);
     await b.post("/sign-out");
-    expect((await copy.send("/")).text).not.toContain("Your connections");
+    expect((await copy.send("/")).text).not.toContain("/sign-out");
   });
   it("deletes everything, and only for that person", async () => {
     const a = new Browser(), other = new Browser();

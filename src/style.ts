@@ -18,6 +18,7 @@ a{color:inherit;text-underline-offset:.18em;text-decoration-thickness:1px}
 a:hover{text-decoration-thickness:2px}
 strong,b{font-weight:600}
 .lead{font-size:1.3125rem;line-height:1.42;max-width:44ch}
+.steps{max-width:46ch}
 .button,button{display:inline-block;font:inherit;font-weight:600;border:2px solid var(--ink);border-radius:4px;padding:.6rem 1.1rem;background:var(--ink);color:var(--ground);text-decoration:none;cursor:pointer}
 button.quiet{background:none;color:var(--ink)}
 button.danger{background:none;border-color:var(--danger);color:var(--danger)}
