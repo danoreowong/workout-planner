@@ -12,7 +12,7 @@ main{padding-block:3rem 4rem}
 h1{font-size:clamp(2rem,5.2vw,3.25rem);line-height:1.08;letter-spacing:-.015em;font-weight:600;margin:0 0 1.25rem;max-width:22ch;text-wrap:balance}
 h2{font-size:1.125rem;line-height:1.5;font-weight:600;margin:0}
 p{margin:0 0 1rem;max-width:62ch}
-ul{margin:0 0 1rem;padding-left:1.1rem;max-width:62ch}
+ul,ol{margin:0 0 1rem;padding-left:1.25rem;max-width:62ch}
 li{margin-bottom:.5rem}
 a{color:inherit;text-underline-offset:.18em;text-decoration-thickness:1px}
 a:hover{text-decoration-thickness:2px}

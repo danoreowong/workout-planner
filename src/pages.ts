@@ -53,17 +53,33 @@ export function homePage(env: Env, user: User | null, notice: string | null): Re
 // "redy" is deliberate: a play on Hevy.
 function welcome(env: Env): string {
   return `<h1>Your next gym session, redy in Hevy</h1>
-<p class="lead">For people who plan their training in intervals.icu. Write gym sessions on your calendar next to your rides and runs, and the next one is waiting in Hevy as a routine.</p>
+<p class="lead">For endurance athletes who lift. Plan your rides, runs and gym sessions together in intervals.icu, and the next gym session is waiting in Hevy as a routine.</p>
 ${isReady(env, "hevy") ? `<p><a class="button" href="/auth/hevy">Sign in with Hevy</a></p>` : `<p><strong>Sign-in opens soon.</strong></p>`}
 <p class="steps">You'll sign in with your Hevy account, then connect intervals.icu. There's no new account or password to set up.</p>
 ${example()}
+<section class="split">
+<h2>Why it exists</h2>
+<div>
+<p>Strength training can make you a more efficient <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12881108/">cyclist</a> and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC11052887/">runner</a>. Fitting it around your intervals, and keeping track of progress in both, is harder than it should be.</p>
+<p>intervals.icu is great at planning your training. Hevy is great at logging sets and showing your lifts go up. This joins them, so you can use each for what it's best at.</p>
+</div>
+</section>
+<section class="split">
+<h2>How it fits together</h2>
+<ol>
+<li>Plan your whole week in intervals.icu.</li>
+<li>Workout Planner sets up your next gym session in Hevy.</li>
+<li>Do the session and log your sets in Hevy.</li>
+<li>intervals.icu's own Hevy connection brings the finished workout back to your calendar.</li>
+</ol>
+</section>
 <section class="split">
 <h2>What to expect</h2>
 <ul>
 <li>You check each session before it's sent. Once you trust it, you can turn on auto-sync.</li>
 <li>It only changes routines it made, or ones you hand over to it. The rest of your Hevy account is left alone.</li>
 <li>If you move, edit or miss a session, the routine follows your calendar.</li>
-<li>It works with a free Hevy account.</li>
+<li>It's free, and works with free Hevy and intervals.icu accounts.</li>
 </ul>
 </section>`;
 }
