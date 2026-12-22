@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "workout-planner",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-08",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Values set in the dashboard (CONTACT_EMAIL) survive deploys.
+  "keep_vars": true,
+  "vars": { "APP_ORIGIN": "https://workout-planner.danoreowong.workers.dev" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "workout-planner", "database_id": "d3313d79-cd3c-4d9b-a994-da9a5c93d3ab" }
+  ],
+  // Daily clean-up. Cron runs in UTC.
+  "triggers": { "crons": ["17 3 * * *"] },
+  // Request URLs are not logged: OAuth callbacks carry one-time codes in the query string.
+  // Traces record URLs too, so they stay off for the same reason.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}
