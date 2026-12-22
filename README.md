@@ -30,6 +30,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/sources.ts` | Reads the calendar, Hevy's exercises and recent workouts |
 | `src/match.ts` | Suggests which Hevy exercise a name means |
 | `src/routine.ts` | Turns those into the routine Hevy takes |
+| `src/guide.ts` | Instructions people can give their own AI assistant, so it writes sessions the reader understands |
 | `src/crypto.ts` | Token encryption (AES-256-GCM) |
 | `src/pages.ts`, `src/style.ts`, `src/logo.ts`, `src/font.ts` | The pages |
 | `src/assets.ts` | Serves the styles, logo and font at addresses that change with their content |

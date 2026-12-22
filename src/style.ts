@@ -55,6 +55,7 @@ select,input{font:inherit;width:100%;padding:.55rem .6rem;border:2px solid var(-
 fieldset details{margin-top:.25rem}
 .split>details{margin-top:0}
 .split>details>summary{padding-top:0}
+.copy{margin:0;border:2px solid var(--steel);border-radius:4px;padding:1rem;font:inherit;font-size:1rem;white-space:pre-wrap;overflow-wrap:anywhere;max-width:62ch;-webkit-user-select:all;user-select:all;cursor:copy}
 h3+ul{margin-top:.75rem}
 form+p{margin-top:1rem}
 .routine-notes{color:var(--soft)}

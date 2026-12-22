@@ -7,7 +7,7 @@ import { toRoutine } from "./routine";
 import { fingerprint, listRoutines, readRoutine, readSlot, sendRoutine, surprises } from "./send";
 import { exercises, plannedSessions, recentWork } from "./sources";
 import { accessToken, cleanUp, currentToken, deleteUser, endSession, forgetMatch, readMatches, removeConnection, saveConnection, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
-import { accessEndedPage, homePage, messagePage, privacyPage, sendPage, sessionsPage, type Notice } from "./pages";
+import { accessEndedPage, assistantPage, homePage, messagePage, privacyPage, sendPage, sessionsPage, type Notice } from "./pages";
 
 const SESSION = "__Host-session";
 const stateCookie = (provider: Provider) => `__Host-oauth-${provider}`;
@@ -39,6 +39,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") return homePage(env, await user(), searchParams.get("notice"));
     if (pathname === "/privacy") return privacyPage(env);
+    if (pathname === "/plan-with-ai") return assistantPage();
     if (pathname === "/sessions") {
       const current = await user();
       if (!current) return goHome("sign_in_first");

@@ -1,3 +1,4 @@
+import { EXAMPLE, INSTRUCTIONS, LINES } from "../src/guide";
 import { describe, expect, it } from "vitest";
 import { readPlan, type PlannedSet } from "../src/plan";
 import { type Match } from "../src/match";
@@ -123,5 +124,22 @@ describe("building the Hevy routine", () => {
   });
   it("won't build with an exercise that has no match", () => {
     expect(() => toRoutine(readPlan("- Squat 60 kg 3×5\n- Row 40 kg 3×8"), session, matches)).toThrow("No Hevy exercise for: Row");
+  });
+});
+
+describe("instructions for an AI assistant", () => {
+  it("only teach what the reader understands", () => {
+    const plan = readPlan(EXAMPLE);
+    expect(plan.problems).toEqual([]);
+    expect(plan.notes).toEqual(["Keep 2 reps in reserve on everything."]);
+    expect(plan.exercises.map(e => [e.name, e.sets.filter(s => s.type === "normal").length, e.restSeconds])).toEqual([
+      ["Squat", 3, 180], ["Romanian deadlift", 3, null], ["Bulgarian split squat", 2, null], ["Pull-ups", 3, null], ["Plank", 3, null],
+    ]);
+    const lines = Object.values(LINES).flat(), all = readPlan(lines.join("\n"));
+    expect(all.problems).toEqual([]); expect(all.exercises).toHaveLength(lines.length);
+    expect(all.exercises.slice(-2).map(e => [e.name, e.superset])).toEqual([["Bench press", "A"], ["Dumbbell row", "A"]]);
+    expect(all.exercises.find(e => e.name === "Deadlift")!.sets.map(s => s.weightKg)).toEqual([100, 110, 110]);
+    expect(all.exercises.find(e => e.name === "Overhead press")!.restSeconds).toBe(120);
+    for (const line of lines) expect(INSTRUCTIONS).toContain(line.slice(2));
   });
 });
