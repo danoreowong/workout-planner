@@ -43,7 +43,7 @@ To sign in for real, put your own OAuth app details in `.dev.vars`.
 
 ## Deploy
 
-1. Add the Actions secrets `CLOUDFLARE_API_TOKEN` ("Edit Cloudflare Workers" template plus D1 Edit) and `CLOUDFLARE_ACCOUNT_ID`.
+1. Add the Actions secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit, D1 Edit and Account Settings Read) and `CLOUDFLARE_ACCOUNT_ID`.
 2. Actions → Deploy → Run workflow. It tests, updates the database, then deploys.
 3. In Cloudflare, open the Worker's Variables and Secrets and add these as secrets. Sign-in stays closed until they're set.
 
@@ -53,9 +53,7 @@ To sign in for real, put your own OAuth app details in `.dev.vars`.
 | `INTERVALS_CLIENT_ID`, `INTERVALS_CLIENT_SECRET` | From intervals.icu, once approved |
 | `TOKEN_KEY` | 64 random hex characters, e.g. `openssl rand -hex 32`. Changing it breaks existing connections, so people would have to reconnect |
 
-Optional variable: `CONTACT_EMAIL`, shown publicly on the privacy page. Without it, the page points to this repo's issues.
-
-Running your own copy? Change `APP_ORIGIN` and the `database_id` in `wrangler.jsonc`.
+Running your own copy? Change `APP_ORIGIN`, `CONTACT_EMAIL` and the `database_id` in `wrangler.jsonc`.
 
 ## Licence
 

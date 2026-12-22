@@ -182,6 +182,10 @@ describe("account controls", () => {
 });
 
 describe("clean-up and page safety", () => {
+  it("shows the contact email on the privacy page", async () => {
+    await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
+    expect((await new Browser().send("/privacy")).text).toContain('href="mailto:hello@planner.test"');
+  });
   it("removes expired sessions and accounts unused for a year", async () => {
     const b = new Browser(); await b.connect("hevy");
     const db = await mf.getD1Database("DB"), old = Date.now() - 366 * 86_400_000;
