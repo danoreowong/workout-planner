@@ -100,7 +100,7 @@ function correct(wanted: Words, vocabulary: ReadonlySet<string>): boolean {
 }
 
 /** Best first, and `sure` when the top one says the same thing as the name, give or take a word. `used` holds the exercises in the person's own recent workouts, which are the likeliest meaning. */
-export function suggest(names: { name: string; kind: Kind }[], templates: Template[], used: ReadonlySet<string>, limit = 6): Suggestion[] {
+export function suggest(names: { name: string; kind: Kind }[], templates: Template[], used: { has(id: string): boolean }, limit = 6): Suggestion[] {
   const known = templates.map(template => ({ template, ...words(template.title) }));
   const vocabulary = new Set([...EQUIPMENT, ...known.flatMap(({ base }) => [...base])]);
   return names.map(({ name, kind }) => {

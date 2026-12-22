@@ -279,7 +279,7 @@ describe("your gym sessions", () => {
     expect(saved.location).toBe("/sessions?notice=saved");
     calls = [];
     const after = (await b.send(saved.location!)).text;
-    expect(after).toContain("Matches saved."); expect(after).toContain("<p>Ready</p>"); expect(after).not.toContain("Match your exercises");
+    expect(after).toContain("Matches saved."); expect(after).toContain("<p>Not in Hevy yet</p>"); expect(after).not.toContain("Match your exercises");
     expect(calls.map(c => new URL(c.url).hostname)).toEqual(["intervals.icu"]);
     expect(await rows("SELECT name_key, kind, template_id FROM matches ORDER BY name_key, kind")).toEqual([
       { name_key: "bulgarian split squat", kind: "weight", template_id: "BSSDB001" }, { name_key: "cossack squat", kind: "weight", template_id: "SQUAT001" },
@@ -350,5 +350,155 @@ describe("renewing the Hevy token", () => {
     reply = call => call.url === "https://hevy.com/api/token" ? Response.json({ error: "invalid_grant" }, { status: 400 }) : working(call);
     expect((await b.send("/sessions")).text).toContain("Connect Hevy again");
     expect(await rows("SELECT * FROM connections")).toHaveLength(2);
+  });
+});
+
+/** A stand-in for Hevy that keeps routines, so a test can see exactly what was written where. */
+function hevyAccount(events: unknown[], { limit = Infinity, workouts = [] as unknown[] } = {}) {
+  type Routine = { id: string; title: string; folder_id: number | null; created_at: string; notes?: string; exercises: Record<string, unknown>[] };
+  const state = { events, routines: [] as Routine[], folders: [] as { id: number; title: string }[], writes: [] as string[], breakNextCreate: false };
+  serve(events);
+  const base = reply;
+  reply = call => {
+    const url = new URL(call.url), id = url.pathname.match(/^\/v1\/routines\/(.+)$/)?.[1];
+    if (url.pathname.endsWith("/events")) return Response.json(state.events);
+    if (url.hostname !== "api.hevyapp.com") return base(call);
+    if (url.pathname === "/v1/workouts") return Response.json({ workouts });
+    if (call.method !== "GET") state.writes.push(`${call.method} ${url.pathname}`);
+    if (url.pathname === "/v1/routine_folders") {
+      if (call.method === "GET") return Response.json({ page: 1, page_count: 1, routine_folders: state.folders });
+      const folder = { id: 40 + state.folders.length, title: JSON.parse(call.body).routine_folder.title }; state.folders.push(folder);
+      return Response.json(folder, { status: 201 });
+    }
+    if (url.pathname === "/v1/routines") {
+      if (call.method === "GET") return Response.json({ page: 1, page_count: 1, routines: state.routines });
+      if (state.routines.length >= limit) return Response.json({ error: "routine-limit-exceeded", message: "Free accounts…" }, { status: 403 });
+      const routine = { ...JSON.parse(call.body).routine, id: `routine-${state.routines.length + 1}`, created_at: new Date().toISOString() }; state.routines.unshift(routine);
+      if (state.breakNextCreate) { state.breakNextCreate = false; return new Response(null, { status: 503 }); }
+      return Response.json({ routine }, { status: 201 });
+    }
+    const routine = state.routines.find(r => r.id === id);
+    if (!routine) return id ? Response.json({ error: "not-found" }, { status: 404 }) : base(call);
+    if (call.method === "PUT") Object.assign(routine, JSON.parse(call.body).routine);
+    return Response.json({ routine });
+  };
+  return state;
+}
+const MATCHES = { name: ["Squat", "Pull-ups"], kind: ["weight", "reps"], pick: ["SQUAT001", "PULLUP01"], other: ["", ""] };
+const tuesday = (description = "- Squat 100 kg 3×5, stay tight\n- Pull-ups 3×8–10") => gym(description);
+const friday = gym("- Squat 80 kg 3×8", { id: 2, name: "Strength B", start_date_local: "2027-01-08T00:00:00" });
+async function matched() { const b = await connected(); await b.post("/matches", ORIGIN, MATCHES); calls = []; return b; }
+async function preview(b: Browser, event = "1", notice = "") {
+  const page = (await b.send(`/sessions/send?event=${event}${notice && `&notice=${notice}`}`)).text;
+  return { page, form: { event, hash: page.match(/name="hash" value="(\w+)"/)?.[1] ?? "" } };
+}
+
+describe("sending a session to Hevy", () => {
+  it("shows what will be written, then writes exactly that and nothing else", async () => {
+    const hevy = hevyAccount([tuesday(), friday]), b = await matched();
+    const { page, form } = await preview(b);
+    expect(page).toContain("Strength A – Tue 5 Jan"); expect(page).toContain("new routine in a Hevy folder"); expect(page).not.toContain("Check first");
+    expect(hevy.writes).toEqual([]);
+    const sent = await b.post("/sessions/send", ORIGIN, form);
+    expect(sent.location).toBe("/sessions?notice=sent");
+    expect(hevy.writes).toEqual(["POST /v1/routine_folders", "POST /v1/routines"]);
+    expect(hevy.folders).toEqual([{ id: 40, title: "Up next" }]);
+    const none = { distance_meters: null, duration_seconds: null, custom_metric: null };
+    expect(hevy.routines).toEqual([{
+      id: "routine-1", created_at: expect.any(String), title: "Strength A – Tue 5 Jan", folder_id: 40, notes: "~40 min\nSynced from intervals.icu, 5 Jan",
+      exercises: [
+        { exercise_template_id: "SQUAT001", superset_id: null, rest_seconds: 120, pinned_notes: [{ content: "stay tight" }], sets: Array(3).fill({ type: "normal", weight_kg: 100, reps: 5, rep_range: null, ...none }) },
+        { exercise_template_id: "PULLUP01", superset_id: null, rest_seconds: 120, pinned_notes: [], sets: Array(3).fill({ type: "normal", weight_kg: null, reps: null, rep_range: { start: 8, end: 10 }, ...none }) },
+      ],
+    }]);
+    const list = (await b.send(sent.location!)).text;
+    expect(list).toContain("In Hevy, ready to start"); expect(list).toContain("Not in Hevy yet");
+    expect(JSON.stringify(await rows("SELECT * FROM slots"))).not.toContain("Strength");
+  });
+  it("reuses the same routine for the next session and leaves other routines alone", async () => {
+    const hevy = hevyAccount([tuesday(), friday]), b = await matched();
+    hevy.routines.push({ id: "my-own", title: "Strength A – Tue 5 Jan", folder_id: null, created_at: "2026-01-01T00:00:00Z", exercises: [] });
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    hevy.routines[0].folder_id = 7; // moved to another folder in Hevy
+    const next = await preview(b, "2");
+    expect(next.page).toContain("This replaces “Strength A – Tue 5 Jan”"); expect(next.page).not.toContain("You've changed this routine");
+    await b.post("/sessions/send", ORIGIN, next.form);
+    expect(hevy.writes.at(-1)).toBe(`PUT /v1/routines/${hevy.routines[0].id}`);
+    expect(hevy.routines.map(r => [r.id, r.title, r.folder_id])).toEqual([["routine-2", "Strength B – Fri 8 Jan", 7], ["my-own", "Strength A – Tue 5 Jan", null]]);
+  });
+  it("won't send something the person hasn't seen", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await matched();
+    const { form } = await preview(b);
+    hevy.events = [tuesday("- Squat 200 kg 3×5")];
+    const refused = await b.post("/sessions/send", ORIGIN, form);
+    expect(refused.location).toBe("/sessions/send?event=1&notice=changed");
+    expect((await b.send(refused.location!)).text).toContain("3 sets of 5 at 200 kg");
+    hevy.events = [];
+    expect((await b.post("/sessions/send", ORIGIN, form)).location).toBe("/sessions?notice=not_ready");
+    expect((await b.post("/sessions/send", "https://elsewhere.test", form)).status).toBe(403);
+    hevy.events = [tuesday("- Squat 100 kg 3×5\n- Row 40 kg 3×8")]; // no match for Row
+    expect((await b.send("/sessions/send?event=1")).location).toBe("/sessions?notice=not_ready");
+    expect(hevy.writes).toEqual([]);
+  });
+  it("updates the routine when the plan changes, and warns first if it was edited in Hevy", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await matched();
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    hevy.events = [tuesday("- Squat 105 kg 3×5")];
+    expect((await b.send("/sessions")).text).toContain("Changed since you sent it");
+    expect((await preview(b)).page).not.toContain("You've changed this routine");
+    hevy.routines[0].exercises[0].rest_seconds = 300;
+    const { page, form } = await preview(b);
+    expect(page).toContain("You've changed this routine in Hevy"); expect(page).toContain("Update in Hevy");
+    await b.post("/sessions/send", ORIGIN, form);
+    expect(hevy.routines).toHaveLength(1);
+    expect(hevy.routines[0].exercises).toHaveLength(1);
+    expect((await b.send("/sessions")).text).toContain("In Hevy, ready to start");
+  });
+  it("points out numbers far from the last workout, and lines that were left out", async () => {
+    const last = { exercises: [{ exercise_template_id: "SQUAT001", sets: [{ type: "warmup", weight_kg: 60, reps: 10 }, { type: "normal", weight_kg: 100, reps: 5 }] }] };
+    hevyAccount([tuesday("- Squat 10 kg 3×5\n- Squat 100 3×5"), friday], { workouts: [last] });
+    const b = await matched(), { page } = await preview(b);
+    expect(page).toContain("you planned 10 kg, but did 100 kg last time"); expect(page).toContain("<strong>Not included:</strong> “Squat 100 3×5”");
+    expect((await preview(b, "2")).page).not.toContain("Check first");
+  });
+  it("lets a full free account hand over one routine, and touches only that one", async () => {
+    const hevy = hevyAccount([tuesday()], { limit: 4 }), b = await matched();
+    for (const n of [1, 2, 3, 4]) hevy.routines.push({ id: `mine-${n}`, title: `Mine ${n}`, folder_id: n, created_at: "2026-01-01T00:00:00Z", exercises: [] });
+    const { form } = await preview(b);
+    const full = await b.post("/sessions/send", ORIGIN, form);
+    expect(full.location).toBe("/sessions/send?event=1&notice=full");
+    const page = (await b.send(full.location!)).text;
+    expect(page).toContain("replaced for good"); expect(page).toContain('<option value="mine-3">Mine 3</option>');
+    expect((await b.post("/sessions/send", ORIGIN, { ...form, routine: "" })).location).toBe("/sessions/send?event=1&notice=full");
+    expect((await b.post("/sessions/send", ORIGIN, { ...form, routine: "mine-3" })).location).toBe("/sessions?notice=sent");
+    expect(hevy.routines.map(r => [r.id, r.title, r.folder_id])).toEqual([["mine-1", "Mine 1", 1], ["mine-2", "Mine 2", 2], ["mine-3", "Strength A – Tue 5 Jan", 3], ["mine-4", "Mine 4", 4]]);
+    expect(hevy.writes.filter(w => w.startsWith("PUT"))).toEqual(["PUT /v1/routines/mine-3"]);
+  });
+  it("never makes a second routine from a double tap or an answer that got lost", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await matched();
+    const { form } = await preview(b);
+    const taps = await Promise.all([1, 2, 3].map(() => b.post("/sessions/send", ORIGIN, form)));
+    expect(taps.map(t => t.location).filter(l => l === "/sessions?notice=sent").length).toBeGreaterThanOrEqual(1);
+    expect(hevy.routines).toHaveLength(1);
+
+    const other = hevyAccount([tuesday()]); other.breakNextCreate = true;
+    await (await mf.getD1Database("DB")).exec("DELETE FROM slots");
+    expect((await b.post("/sessions/send", ORIGIN, form)).location).toBe("/sessions/send?event=1&notice=unknown");
+    expect((await b.post("/sessions/send", ORIGIN, form)).location).toBe("/sessions/send?event=1&notice=busy");
+    await (await mf.getD1Database("DB")).exec("UPDATE slots SET busy_until = 1");
+    expect((await b.post("/sessions/send", ORIGIN, form)).location).toBe("/sessions?notice=sent");
+    expect(other.routines).toHaveLength(1);
+  });
+  it("makes a new routine if the old one was deleted in Hevy, and forgets it with the account", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await matched();
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    hevy.routines.length = 0;
+    const { page, form } = await preview(b);
+    expect(page).toContain("new routine in a Hevy folder");
+    await b.post("/sessions/send", ORIGIN, form);
+    expect(hevy.routines).toHaveLength(1); expect(hevy.folders).toHaveLength(1);
+    await b.post("/account/delete");
+    expect(await rows("SELECT * FROM slots")).toEqual([]);
+    expect(hevy.routines).toHaveLength(1);
   });
 });

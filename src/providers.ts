@@ -2,13 +2,17 @@ import { validKey } from "./crypto";
 
 export type Provider = "hevy" | "intervals";
 export type Grant = { externalId: string; accessToken: string; refreshToken: string | null; expiresAt: number | null };
-export class ProviderError extends Error {}
+export class ProviderError extends Error {
+  constructor(message: string, readonly status: number | null = null, readonly code: string | null = null) { super(message); }
+  /** The service said no, so nothing was changed. Otherwise a write may or may not have happened. */
+  get refused() { return this.status !== null && this.status >= 400 && this.status < 500 && this.status !== 408; }
+}
 /** The person has to approve access again. */
 export class AccessEnded extends Error {
   constructor(readonly provider: Provider) { super(`${provider} access has ended`); }
 }
 
-const TIMEOUT_MS = 8_000;
+const TIMEOUT_MS = 8_000, WRITE_TIMEOUT_MS = 20_000;
 const MAX_BODY = 1024 * 1024;
 
 export function isReady(env: Env, provider: Provider): boolean {
@@ -63,12 +67,16 @@ async function requestGrant(env: Env, provider: Provider, fields: Record<string,
   return { externalId, accessToken, refreshToken: null, expiresAt: null };
 }
 
-export async function getJson(provider: Provider, url: string, token: string): Promise<unknown> {
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+export async function callJson(provider: Provider, url: string, token: string, method: "GET" | "POST" | "PUT" = "GET", body?: unknown): Promise<unknown> {
+  const response = await fetch(url, {
+    method, headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(body !== undefined && { "Content-Type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(method === "GET" ? TIMEOUT_MS : WRITE_TIMEOUT_MS),
+  });
   if (response.ok) return readJson(response);
-  await response.body?.cancel();
-  if (response.status === 401) throw new AccessEnded(provider);
-  throw new ProviderError(`${provider} returned ${response.status} for ${new URL(url).pathname}`);
+  if (response.status === 401) { await response.body?.cancel(); throw new AccessEnded(provider); }
+  const { error } = await readJson(response).catch(() => ({ error: null }));
+  const code = typeof error === "string" && /^[a-z-]{1,60}$/.test(error) ? error : null;
+  throw new ProviderError(`${provider} returned ${response.status} for ${method} ${new URL(url).pathname}`, response.status, code);
 }
 
 // Tells intervals.icu to drop the connection, which also stops its webhooks. Hevy has no equivalent call.
