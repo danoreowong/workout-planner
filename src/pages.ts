@@ -50,8 +50,9 @@ export function homePage(env: Env, user: User | null, notice: string | null): Re
   return page("Workout Planner", message + (user ? account(env, user) : welcome(env)));
 }
 
+// "redy" is deliberate: a play on Hevy.
 function welcome(env: Env): string {
-  return `<h1>Your next gym session, ready in Hevy</h1>
+  return `<h1>Your next gym session, redy in Hevy</h1>
 <p class="lead">For people who plan their training in intervals.icu. Write gym sessions on your calendar next to your rides and runs, and the next one is waiting in Hevy as a routine.</p>
 ${isReady(env, "hevy") ? `<p><a class="button" href="/auth/hevy">Continue with Hevy</a></p>` : `<p><strong>Sign-in opens soon.</strong></p>`}
 ${example()}
