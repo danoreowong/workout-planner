@@ -3,9 +3,13 @@ import { validKey } from "./crypto";
 export type Provider = "hevy" | "intervals";
 export type Grant = { externalId: string; accessToken: string; refreshToken: string | null; expiresAt: number | null };
 export class ProviderError extends Error {}
+/** The person has to approve access again. */
+export class AccessEnded extends Error {
+  constructor(readonly provider: Provider) { super(`${provider} access has ended`); }
+}
 
 const TIMEOUT_MS = 8_000;
-const MAX_BODY = 64 * 1024;
+const MAX_BODY = 1024 * 1024;
 
 export function isReady(env: Env, provider: Provider): boolean {
   const [id, secret] = credentials(env, provider);
@@ -27,17 +31,23 @@ export function authorizeUrl(env: Env, provider: Provider, state: string): strin
   return url.toString();
 }
 
-export async function exchangeCode(env: Env, provider: Provider, code: string): Promise<Grant> {
+export const exchangeCode = (env: Env, provider: Provider, code: string) => requestGrant(env, provider, { grant_type: "authorization_code", code });
+
+/** Hevy refresh tokens work once: only call this through currentToken in store.ts, which makes sure of that. */
+export const refreshHevy = (env: Env, refreshToken: string) => requestGrant(env, "hevy", { grant_type: "refresh_token", refresh_token: refreshToken });
+
+async function requestGrant(env: Env, provider: Provider, fields: Record<string, string>): Promise<Grant> {
   const [client_id, client_secret] = credentials(env, provider);
   const response = await fetch(provider === "hevy" ? "https://hevy.com/api/token" : "https://intervals.icu/api/oauth/token", {
     method: "POST",
-    body: new URLSearchParams({ grant_type: "authorization_code", code, client_id, client_secret }),
+    body: new URLSearchParams({ ...fields, client_id, client_secret }),
     redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new ProviderError(`${provider} token exchange returned ${response.status}`);
+    if (response.status === 400 && fields.refresh_token) throw new AccessEnded(provider);
+    throw new ProviderError(`${provider} token request returned ${response.status}`);
   }
   const data = await readJson(response);
   const accessToken = text(data.access_token);
@@ -51,6 +61,14 @@ export async function exchangeCode(env: Env, provider: Provider, code: string): 
   if (!/(^|[\s,])CALENDAR:(READ|WRITE)($|[\s,])/.test(text(data.scope) ?? "")) throw new ProviderError("intervals calendar access was not granted");
   // intervals.icu issues no refresh token or expiry.
   return { externalId, accessToken, refreshToken: null, expiresAt: null };
+}
+
+export async function getJson(provider: Provider, url: string, token: string): Promise<unknown> {
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (response.ok) return readJson(response);
+  await response.body?.cancel();
+  if (response.status === 401) throw new AccessEnded(provider);
+  throw new ProviderError(`${provider} returned ${response.status} for ${new URL(url).pathname}`);
 }
 
 // Tells intervals.icu to drop the connection, which also stops its webhooks. Hevy has no equivalent call.

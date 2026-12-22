@@ -1,5 +1,6 @@
 import { open, randomToken, seal, sha256 } from "./crypto";
-import type { Grant, Provider } from "./providers";
+import { matchKey, type Kind, type Match, type Matches } from "./match";
+import { AccessEnded, ProviderError, refreshHevy, type Grant, type Provider } from "./providers";
 
 const DAY = 86_400_000;
 export const SESSION_DAYS = 30;
@@ -51,13 +52,61 @@ export async function accessToken(env: Env, userId: string, provider: Provider):
   return row && open(env.TOKEN_KEY, row.access_token, context(userId, provider, "access"));
 }
 
+const RENEW_BEFORE = 60_000, RENEWAL_TIME = 20_000, WAIT = 500;
+
+/** A token that works now. Hevy's last an hour, and each refresh token works once, so only one request at a time may renew it. */
+export async function currentToken(env: Env, userId: string, provider: Provider): Promise<string> {
+  for (let waited = 0; waited < RENEWAL_TIME / 2; waited += WAIT) {
+    const row = await env.DB.prepare("SELECT access_token, refresh_token, expires_at, refreshing_until FROM connections WHERE user_id = ? AND provider = ?")
+      .bind(userId, provider).first<{ access_token: string; refresh_token: string | null; expires_at: number | null; refreshing_until: number | null }>();
+    if (!row) throw new AccessEnded(provider);
+    const now = Date.now();
+    if (row.expires_at === null || row.expires_at > now + RENEW_BEFORE) return open(env.TOKEN_KEY, row.access_token, context(userId, provider, "access"));
+    if (!row.refresh_token) throw new AccessEnded(provider);
+    if ((row.refreshing_until ?? 0) <= now) {
+      const claimed = await env.DB.prepare(
+        "UPDATE connections SET refreshing_until = ?1 WHERE user_id = ?2 AND provider = ?3 AND refresh_token = ?4 AND coalesce(refreshing_until, 0) <= ?5 RETURNING user_id",
+      ).bind(now + RENEWAL_TIME, userId, provider, row.refresh_token, now).first();
+      if (claimed) return renew(env, userId, row.refresh_token);
+    }
+    await scheduler.wait(WAIT);
+  }
+  throw new ProviderError(`${provider} token renewal took too long`);
+}
+
+async function renew(env: Env, userId: string, sealed: string): Promise<string> {
+  const grant = await refreshHevy(env, await open(env.TOKEN_KEY, sealed, context(userId, "hevy", "refresh")));
+  const access = await seal(env.TOKEN_KEY, grant.accessToken, context(userId, "hevy", "access"));
+  const refresh = await seal(env.TOKEN_KEY, grant.refreshToken!, context(userId, "hevy", "refresh"));
+  // Saved before use. The last condition leaves a newer sign-in alone.
+  await env.DB.prepare(
+    "UPDATE connections SET access_token = ?, refresh_token = ?, expires_at = ?, refreshing_until = NULL, updated_at = ? WHERE user_id = ? AND provider = 'hevy' AND refresh_token = ?",
+  ).bind(access, refresh, grant.expiresAt, Date.now(), userId, sealed).run();
+  return grant.accessToken;
+}
+
+export async function readMatches(env: Env, userId: string): Promise<Matches> {
+  const { results } = await env.DB.prepare("SELECT name_key, kind, template_id, title FROM matches WHERE user_id = ? ORDER BY name_key, kind")
+    .bind(userId).all<{ name_key: string; kind: Kind; template_id: string; title: string }>();
+  return new Map(results.map(row => [matchKey(row.kind, row.name_key), { key: row.name_key, kind: row.kind, templateId: row.template_id, title: row.title }]));
+}
+
+export async function saveMatches(env: Env, userId: string, matches: Match[]): Promise<void> {
+  if (!matches.length) return;
+  const statement = env.DB.prepare("INSERT OR REPLACE INTO matches (user_id, name_key, kind, template_id, title, updated_at) VALUES (?, ?, ?, ?, ?, ?)");
+  await env.DB.batch(matches.map(match => statement.bind(userId, match.key, match.kind, match.templateId, match.title, Date.now())));
+}
+
+export const forgetMatch = (env: Env, userId: string, key: string, kind: string) =>
+  env.DB.prepare("DELETE FROM matches WHERE user_id = ? AND name_key = ? AND kind = ?").bind(userId, key, kind).run();
+
 export const removeConnection = (env: Env, userId: string, provider: Provider) =>
   env.DB.prepare("DELETE FROM connections WHERE user_id = ? AND provider = ?").bind(userId, provider).run();
 
 export const endSession = async (env: Env, session: string) =>
   env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(await sha256(session)).run();
 
-// Connections and sessions go with the user (ON DELETE CASCADE).
+// Connections, sessions and matches go with the user (ON DELETE CASCADE).
 export const deleteUser = (env: Env, userId: string) => env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId).run();
 
 export async function cleanUp(env: Env): Promise<{ sessions: number; users: number }> {

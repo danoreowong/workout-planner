@@ -1,5 +1,9 @@
 import { CSS_PATH, FONT_PATH, LOGO_PATH } from "./assets";
-import { isReady } from "./providers";
+import type { Kind, Match, Matches, Suggestion, Template } from "./match";
+import { matchFor } from "./match";
+import type { Plan, PlannedExercise, PlannedSet } from "./plan";
+import { isReady, type Provider } from "./providers";
+import { day, type Session } from "./routine";
 import type { User } from "./store";
 
 const REPO = "https://github.com/danoreowong/workout-planner";
@@ -116,7 +120,7 @@ function account(env: Env, user: User): string {
 <section class="split"><h2>Hevy</h2><div><p><strong>Connected.</strong> To end access from Hevy's side too, open your Hevy profile settings and find “Apps and AI plugins”.</p></div></section>
 <section class="split"><h2>intervals.icu</h2><div>${intervals}</div></section>
 <section class="split"><h2>Your account</h2><div>
-${connected ? `<p>Sending sessions to Hevy is the next part to be built, so nothing in Hevy has changed yet.</p>` : ""}
+${connected ? `<p><a class="button" href="/sessions">See your gym sessions</a></p><p>Sending sessions to Hevy is the next part to be built, so nothing in Hevy has changed yet.</p>` : ""}
 ${button("/sign-out", "Sign out", "quiet")}
 <details><summary>Delete my account</summary>
 <p>This deletes your connections and everything stored about you here, straight away. Your Hevy routines and workouts stay as they are.</p>
@@ -126,6 +130,91 @@ ${button("/account/delete", "Delete everything", "danger")}</details>
 
 export const messagePage = (title: string, message: string, status: number) =>
   page(title, `<h1>${escape(title)}</h1><p>${escape(message)}</p><p><a href="/">Back to the home page</a></p>`, status);
+
+export function accessEndedPage(provider: Provider): Response {
+  const name = provider === "hevy" ? "Hevy" : "intervals.icu";
+  return page(`Connect ${name} again`, `<h1>Connect ${name} again</h1><p>${name} says this app no longer has access to your account. Connect it again to carry on. Your saved exercise matches are kept.</p><p><a class="button" href="/auth/${provider}">Connect ${name}</a></p>`, 200);
+}
+
+export type SessionsView = {
+  sessions: { session: Session; plan: Plan }[];
+  matches: Matches;
+  toMatch: { name: string; kind: Kind; suggestion: Suggestion }[];
+  templates: Template[];
+  notice: string | null;
+};
+const SESSION_NOTICES: Record<string, string> = {
+  saved: "Matches saved.",
+  some: "Some matches weren't saved. Pick an exercise from Hevy's list that can hold the weight or time you planned.",
+  forgotten: "Match removed.",
+};
+
+export function sessionsPage(view: SessionsView): Response {
+  const { sessions, matches, toMatch, templates, notice } = view;
+  const message = notice && Object.hasOwn(SESSION_NOTICES, notice) ? `<p class="notice" role="status">${SESSION_NOTICES[notice]}</p>` : "";
+  const saved = [...matches.values()];
+  return page("Your next gym sessions – Workout Planner", `${message}<h1>Your next gym sessions</h1>
+${toMatch.length ? matchForm(toMatch, templates) : ""}
+${sessions.length ? sessions.map(({ session, plan }) => sessionSection(session, plan, matches)).join("\n")
+    : `<p>There are no gym sessions on your intervals.icu calendar for the next two weeks. Add one with the type Weight Training, with each exercise on its own line, such as “- Squat 60 kg 3×5”.</p>`}
+${saved.length ? `<section class="split"><h2>Saved matches</h2><details><summary>Show ${saved.length === 1 ? "1 match" : `${saved.length} matches`}</summary><ul class="saved">${saved.map(savedMatch).join("")}</ul></details></section>` : ""}
+<p>Nothing is sent to Hevy yet. That's the next part to be built.</p>
+<p><a href="/">Back to your connections</a></p>`);
+}
+
+const KIND_HINT: Record<Kind, string> = { weight: "with weight", reps: "no weight", time: "timed", weight_time: "timed, with weight" };
+
+function matchForm(toMatch: SessionsView["toMatch"], templates: Template[]): string {
+  const row = ({ name, kind, suggestion: { options, sure } }: SessionsView["toMatch"][number], i: number) => `<fieldset>
+<legend>${escape(name)} <span>${KIND_HINT[kind]}</span></legend>
+<input type="hidden" name="name" value="${escape(name)}"><input type="hidden" name="kind" value="${kind}">
+<label for="pick${i}">Hevy exercise</label>
+<select id="pick${i}" name="pick"><option value="">${options.length ? "Choose one" : "No close match, search below"}</option>${options.map((option, n) => `<option value="${escape(option.id)}"${n === 0 && sure ? " selected" : ""}>${escape(option.title)}</option>`).join("")}</select>
+<details${options.length ? "" : " open"}><summary>Not in this list?</summary><label for="other${i}">Search all your Hevy exercises</label><input id="other${i}" name="other" list="exercises" maxlength="200" autocomplete="off"></details>
+</fieldset>`;
+  return `<section class="split"><h2>Match your exercises</h2><div>
+<p>Choose what each name in your plan means in Hevy. You only do this once per name.</p>
+<form method="post" action="/matches">
+${toMatch.map(row).join("\n")}
+<datalist id="exercises">${templates.map(({ title }) => `<option value="${escape(title)}">`).join("")}</datalist>
+<button>Save matches</button>
+</form></div></section>`;
+}
+
+const savedMatch = ({ key, kind, title }: Match) => `<li><span><b>${escape(title)}</b><br>for “${escape(key)}” ${KIND_HINT[kind]}</span>
+<form method="post" action="/matches/forget"><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Remove the match for ${escape(key)}">Remove</button></form></li>`;
+
+function sessionSection(session: Session, plan: Plan, matches: Matches): string {
+  const waiting = plan.exercises.filter(exercise => !matchFor(exercise, matches)).length, problems = plan.problems.length;
+  const status = [
+    waiting && `${waiting} ${waiting === 1 ? "exercise needs" : "exercises need"} a match`,
+    problems && `${problems} ${problems === 1 ? "line" : "lines"} couldn't be read`,
+  ].filter(Boolean).join(", ") || (plan.exercises.length ? "Ready" : "No exercises found");
+  return `<section class="split session"><h2>${day(session.date, true)}</h2><div>
+<h3>${escape(session.name || "Gym session")}</h3>
+<p>${status}</p>
+${plan.exercises.length ? `<ul>${plan.exercises.map(exercise => {
+    const match = matchFor(exercise, matches);
+    return `<li><b>${escape(match?.title ?? exercise.name)}</b><br>${escape(describeSets(exercise))}${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}</li>`;
+  }).join("")}</ul>` : ""}
+${problems ? `<p><strong>Not included until you fix it in intervals.icu:</strong></p><ul>${plan.problems.map(({ line, reason }) => `<li>“${escape(line)}” ${escape(reason)}</li>`).join("")}</ul>` : ""}
+</div></section>`;
+}
+
+/** "warm-up 10 at 40 kg, 2 sets of 3 at 112.5 kg" */
+export function describeSets({ sets, unit }: PlannedExercise): string {
+  const amount = (set: PlannedSet) => {
+    const reps = set.seconds ? (set.seconds % 60 ? `${set.seconds} s` : `${set.seconds / 60} min`) : set.repRange ? `${set.repRange.start} to ${set.repRange.end}` : set.reps ?? "as many as possible";
+    const weight = set.weightKg === null ? "" : ` at ${unit === "lb" ? `${Math.round(set.weightKg / 0.045359237) / 10} lb` : `${set.weightKg} kg`}`;
+    return `${reps}${weight}`;
+  };
+  const groups: { warmup: boolean; text: string; count: number }[] = [];
+  for (const set of sets) {
+    const text = amount(set), warmup = set.type === "warmup", last = groups.at(-1);
+    if (last && last.text === text && last.warmup === warmup) last.count++; else groups.push({ warmup, text, count: 1 });
+  }
+  return groups.map(({ warmup, text, count }) => warmup ? `warm-up ${text}` : `${count} ${count === 1 ? "set" : "sets"} of ${text}`).join(", ");
+}
 
 export function privacyPage(env: Env): Response {
   const email = env.CONTACT_EMAIL && escape(env.CONTACT_EMAIL);
