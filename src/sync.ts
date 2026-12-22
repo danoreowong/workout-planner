@@ -79,7 +79,9 @@ async function syncOnce(env: Env, userId: string, today: string): Promise<Held |
   const token = await currentToken(env, userId, "hevy");
   const { recent, workouts } = await recentWork(token);
   const done = await noteDone(env, userId, slot, workouts);
-  const next = planned.find(session => !done.has(session.id));
+  const waiting = planned.filter(session => !done.has(session.id));
+  // Someone who sends Friday's session on a Tuesday wants to do that one first.
+  const next = waiting.find(session => slot.byHand && session.id === slot.eventId) ?? waiting[0];
   if (!next) return null;
   const { plan, routine, hash } = await prepare(next, matches);
   if (slot.eventId === next.id && slot.sentHash === hash && hash) return null;

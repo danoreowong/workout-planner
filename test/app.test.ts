@@ -613,6 +613,18 @@ describe("auto-sync", () => {
     hevy.events = [tuesday(), friday]; await fromIntervals(); expect((await settled()).held).toBeNull();
     expect(hevy.routines[0].title).toBe("Strength A – Tue 5 Jan"); expect(hevy.routines[0].notes).toContain("Synced from intervals.icu");
   });
+  it("keeps a later session that was sent by hand, then goes back to the calendar once it's logged", async () => {
+    const { hevy, b } = await auto();
+    await b.post("/sessions/send", ORIGIN, (await preview(b, "2")).form);
+    expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
+    await fromIntervals(); await settled(); await b.post("/sync");
+    expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
+    hevy.events = [tuesday(), gym("- Squat 85 kg 3×8", { id: 2, name: "Strength B", start_date_local: "2027-01-08T00:00:00" })];
+    await fromIntervals(); await settled();
+    expect(hevy.routines[0].exercises).toMatchObject([{ sets: [{ weight_kg: 85 }, {}, {}] }]);
+    hevy.workouts = [done("routine-1")]; await fromHevy(); await settled();
+    expect(hevy.routines[0].title).toBe("Strength A – Tue 5 Jan");
+  });
   it("carries on by itself once a missing match is chosen", async () => {
     const { hevy, b } = await auto();
     hevy.events = [tuesday("- Front loaded thing 60 kg 3×8"), friday]; await fromIntervals();

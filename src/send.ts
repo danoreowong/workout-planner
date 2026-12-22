@@ -6,10 +6,10 @@ import { HEVY, list, type Page, type Recent } from "./sources";
 
 // Writes planned sessions to Hevy. It only ever writes to a routine it created or one the person handed over.
 
-export type Slot = { routineId: string | null; eventId: string | null; sentHash: string | null; hevyHash: string | null; pending: string | null; eventDate: string | null; filledAt: number | null };
-type Row = { routine_id: string | null; event_id: string | null; sent_hash: string | null; hevy_hash: string | null; pending: string | null; event_date: string | null; filled_at: number | null };
-const COLUMNS = "routine_id, event_id, sent_hash, hevy_hash, pending, event_date, filled_at";
-const toSlot = (row: Row): Slot => ({ routineId: row.routine_id, eventId: row.event_id, sentHash: row.sent_hash, hevyHash: row.hevy_hash, pending: row.pending, eventDate: row.event_date, filledAt: row.filled_at });
+export type Slot = { routineId: string | null; eventId: string | null; sentHash: string | null; hevyHash: string | null; pending: string | null; eventDate: string | null; filledAt: number | null; byHand: boolean };
+type Row = { routine_id: string | null; event_id: string | null; sent_hash: string | null; hevy_hash: string | null; pending: string | null; event_date: string | null; filled_at: number | null; by_hand: number };
+const COLUMNS = "routine_id, event_id, sent_hash, hevy_hash, pending, event_date, filled_at, by_hand";
+const toSlot = (row: Row): Slot => ({ routineId: row.routine_id, eventId: row.event_id, sentHash: row.sent_hash, hevyHash: row.hevy_hash, pending: row.pending, eventDate: row.event_date, filledAt: row.filled_at, byHand: row.by_hand === 1 });
 
 export async function readSlot(env: Env, userId: string): Promise<Slot | null> {
   const row = await env.DB.prepare(`SELECT ${COLUMNS} FROM slots WHERE user_id = ? AND position = 1`).bind(userId).first<Row>();
@@ -148,8 +148,8 @@ export async function sendRoutine(env: Env, userId: string, token: string, sessi
     if (!saved) { unconfirmed = !current; throw new ProviderError("hevy did not return the saved routine"); }
     // Read back, so a later comparison is with what Hevy keeps and not with how it answers a write.
     saved = await readRoutine(token, saved.id).catch(() => null) ?? saved;
-    await env.DB.prepare("UPDATE slots SET routine_id = ?, event_id = ?, event_date = ?, sent_hash = ?, hevy_hash = ?, pending = NULL, updated_at = ?, filled_at = ? WHERE user_id = ? AND position = 1")
-      .bind(saved.id, session.id, session.date, await fingerprint(routine), saved.hash, Date.now(), slot.eventId === session.id && slot.routineId === saved.id ? slot.filledAt : now, userId).run();
+    await env.DB.prepare("UPDATE slots SET routine_id = ?, event_id = ?, event_date = ?, sent_hash = ?, hevy_hash = ?, pending = NULL, updated_at = ?, filled_at = ?, by_hand = ? WHERE user_id = ? AND position = 1")
+      .bind(saved.id, session.id, session.date, await fingerprint(routine), saved.hash, Date.now(), slot.eventId === session.id && slot.routineId === saved.id ? slot.filledAt : now, existingOnly && !(slot.byHand && slot.eventId === session.id) ? 0 : 1, userId).run();
     return "sent";
   } finally {
     // Hevy may still be creating it, so another try has to wait until it would show up in the list.

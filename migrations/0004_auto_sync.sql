@@ -22,4 +22,6 @@ CREATE TABLE done (
 
 -- When the current session was first put in the routine: a workout started before then was a different session.
 ALTER TABLE slots ADD COLUMN filled_at INTEGER;
+-- 1 when the person sent this session themselves, so auto-sync keeps it until it's done.
+ALTER TABLE slots ADD COLUMN by_hand INTEGER NOT NULL DEFAULT 0;
 UPDATE slots SET filled_at = updated_at;
