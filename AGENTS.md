@@ -1,0 +1,14 @@
+# Project constraints
+
+Public, multi-user Cloudflare Worker that turns planned gym sessions from intervals.icu into Hevy routines.
+
+- This repo is public. No real tokens, personal training data or account details in code, tests, fixtures or commits.
+- Credentials live in Cloudflare secrets. Never log tokens, OAuth codes or query strings; request logging and traces are off for that reason.
+- Tokens are stored encrypted, bound to one user and field. Hevy refresh tokens work once: save the new one before using the new access token, and never refresh the same one twice at once.
+- Only ever change Hevy routines the app created or the user handed over, and only after approval or with auto-sync on. Hevy has no delete for routines.
+- intervals.icu access is CALENDAR:READ. Never write to it.
+- Hevy developer terms: no combining data across users, no AI training, delete data as soon as a user disconnects. Ask only for scopes in use.
+- If what the app stores changes, update the privacy notice in `src/pages.ts` in the same change.
+- Free plan limits: 10 ms CPU and 50 subrequests per invocation, D1 queries included.
+
+Run `npm run check` and `npm test` for code changes. After changing `wrangler.jsonc` or `.dev.vars.example`, run `npm run types`. No runtime dependencies without a good reason; dev dependencies stay pinned.

@@ -1,2 +1,60 @@
-# workout-planner
-Keeps your next planned gym session from intervals.icu ready to start in Hevy
+# Workout Planner
+
+Keeps your next planned gym session from [intervals.icu](https://intervals.icu) ready to start in [Hevy](https://www.hevyapp.com).
+
+Plan gym sessions on your intervals.icu calendar, next to your rides and runs. Workout Planner turns the next one into a Hevy routine and refills that routine once you've logged it. It writes plans into Hevy; it doesn't copy your Hevy training anywhere else.
+
+An independent companion app, not made or endorsed by Hevy or intervals.icu. Being built for [Hevy Labs](https://www.hevyapp.com/labs/).
+
+## Status
+
+- [x] Home page and privacy notice
+- [x] Sign in with Hevy, connect and disconnect intervals.icu, delete your account
+- [ ] Read planned sessions and turn them into sets
+- [ ] Match exercise names to Hevy's
+- [ ] Preview, approve and send to an "Up next" routine
+- [ ] Refill when a session is logged, missed or changed
+
+## How it's built
+
+One Cloudflare Worker and a D1 database, on the free plan, with no runtime dependencies.
+
+| File | What it does |
+| --- | --- |
+| `src/index.ts` | Routes, cookies, security headers, daily clean-up |
+| `src/providers.ts` | Hevy and intervals.icu OAuth |
+| `src/store.ts` | Accounts, sessions and connections in D1 |
+| `src/crypto.ts` | Token encryption (AES-256-GCM) |
+| `src/pages.ts`, `src/style.ts` | The pages |
+| `migrations/` | Database schema |
+
+## Run it locally
+
+Needs Node 22 or later.
+
+```sh
+npm install
+cp .dev.vars.example .dev.vars
+npm run dev        # http://localhost:8787
+npm test           # runs the built Worker with fake Hevy and intervals.icu servers
+```
+
+To sign in for real, put your own OAuth app details in `.dev.vars`.
+
+## Deploy
+
+1. Add the Actions secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit, D1 Edit and Account Settings Read) and `CLOUDFLARE_ACCOUNT_ID`.
+2. Actions → Deploy → Run workflow. It tests, updates the database, then deploys.
+3. In Cloudflare, open the Worker's Variables and Secrets and add these as secrets. Sign-in stays closed until they're set.
+
+| Secret | Value |
+| --- | --- |
+| `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET` | From [developers.hevy.com/apps](https://developers.hevy.com/apps) |
+| `INTERVALS_CLIENT_ID`, `INTERVALS_CLIENT_SECRET` | From intervals.icu, once approved |
+| `TOKEN_KEY` | 64 random hex characters, e.g. `openssl rand -hex 32`. Changing it breaks existing connections, so people would have to reconnect |
+
+Running your own copy? Change `APP_ORIGIN`, `CONTACT_EMAIL` and the `database_id` in `wrangler.jsonc`.
+
+## Licence
+
+MIT

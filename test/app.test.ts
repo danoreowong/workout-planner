@@ -1,0 +1,206 @@
+// Runs the built Worker in workerd with a real D1 schema. Hevy and intervals.icu are faked: nothing leaves the machine.
+import { readFileSync } from "node:fs";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const ORIGIN = "https://planner.test";
+const configured = {
+  HEVY_CLIENT_ID: "hevy-id", HEVY_CLIENT_SECRET: "hevy-secret",
+  INTERVALS_CLIENT_ID: "icu-id", INTERVALS_CLIENT_SECRET: "icu-secret", TOKEN_KEY: "ab".repeat(32),
+};
+type Call = { method: string; url: string; body: string; auth: string | null };
+let mf: Miniflare, calls: Call[], reply: (call: Call) => Response;
+
+const hevyTokens = (user = "hevy-user-1") => Response.json({ access_token: "hevy-access", refresh_token: "hevy-refresh", expires_in: 3600, token_type: "Bearer", user_id: user, username: "jane" });
+const icuTokens = (scope = "CALENDAR:READ") => Response.json({ access_token: "icu-access", token_type: "Bearer", scope, athlete: { id: "2049151", name: "Jane" } });
+const standard = (call: Call) => call.url === "https://hevy.com/api/token" ? hevyTokens() : call.url === "https://intervals.icu/api/oauth/token" ? icuTokens() : new Response(null, { status: 200 });
+
+async function start(bindings: Record<string, string> = configured) {
+  mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true, scriptPath: "dist/index.js", compatibilityDate: "2026-12-08",
+    bindings: { APP_ORIGIN: ORIGIN, ...bindings }, d1Databases: ["DB"],
+    outboundService: async (request: any) => {
+      const call = { method: request.method, url: request.url, body: await request.text(), auth: request.headers.get("Authorization") };
+      calls.push(call);
+      return reply(call) as any;
+    },
+  } as any));
+  const db = await mf.getD1Database("DB");
+  const sql = readFileSync("migrations/0001_accounts.sql", "utf8").replace(/^--.*$/gm, "");
+  for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
+}
+beforeEach(async () => { calls = []; reply = standard; await start(); });
+afterEach(() => mf.dispose());
+
+class Browser {
+  cookies = new Map<string, string>();
+  async send(path: string, init: { method?: string; origin?: string } = {}) {
+    const headers: Record<string, string> = { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") };
+    if (init.origin) headers.Origin = init.origin;
+    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, redirect: "manual" });
+    for (const line of response.headers.getSetCookie()) {
+      const [, name, value] = line.match(/^([^=]+)=([^;]*)/)!;
+      if (line.includes("Max-Age=0")) this.cookies.delete(name); else this.cookies.set(name, value);
+    }
+    return { status: response.status, location: response.headers.get("Location"), headers: response.headers, text: await response.text() };
+  }
+  post = (path: string, origin = ORIGIN) => this.send(path, { method: "POST", origin });
+  async begin(provider: string) {
+    const to = new URL((await this.send(`/auth/${provider}`)).location!);
+    return { to, state: to.searchParams.get("state")! };
+  }
+  async connect(provider: string) {
+    const { state } = await this.begin(provider);
+    return this.send(`/auth/${provider}/callback?code=one-time-code&state=${state}`);
+  }
+}
+const rows = async (sql: string) => (await (await mf.getD1Database("DB")).prepare(sql).all<any>()).results;
+
+describe("before the apps are approved", () => {
+  it("shows the site with sign-in closed", async () => {
+    await mf.dispose(); await start({});
+    const b = new Browser();
+    const home = await b.send("/");
+    expect(home.status).toBe(200);
+    expect(home.text).toContain("Sign-in opens soon");
+    expect(home.text).not.toContain("/auth/hevy");
+    expect((await b.send("/auth/hevy")).status).toBe(503);
+    expect((await b.send("/privacy")).status).toBe(200);
+  });
+  it("keeps sign-in closed if the encryption key is malformed", async () => {
+    await mf.dispose(); await start({ ...configured, TOKEN_KEY: "too-short" });
+    expect((await new Browser().send("/auth/hevy")).status).toBe(503);
+  });
+  it("lets people use Hevy while intervals.icu is pending", async () => {
+    await mf.dispose(); await start({ ...configured, INTERVALS_CLIENT_ID: "" });
+    const b = new Browser(); await b.connect("hevy");
+    expect((await b.send("/")).text).toContain("Waiting for intervals.icu to approve");
+  });
+});
+
+describe("signing in with Hevy", () => {
+  it("sends the exact redirect address and a fresh state", async () => {
+    const { to, state } = await new Browser().begin("hevy");
+    expect(to.origin + to.pathname).toBe("https://hevy.com/oauth/authorize");
+    expect(to.searchParams.get("client_id")).toBe("hevy-id");
+    expect(to.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/auth/hevy/callback`);
+    expect(state).toMatch(/^[\w-]{43}$/);
+    expect((await new Browser().begin("hevy")).state).not.toBe(state);
+  });
+  it("swaps the code for tokens and stores them encrypted", async () => {
+    const b = new Browser();
+    expect((await b.connect("hevy")).location).toBe("/?notice=signed_in");
+    expect(Object.fromEntries(new URLSearchParams(calls[0].body))).toEqual({ grant_type: "authorization_code", code: "one-time-code", client_id: "hevy-id", client_secret: "hevy-secret" });
+    const [row] = await rows("SELECT * FROM connections");
+    expect(row).toMatchObject({ provider: "hevy", external_id: "hevy-user-1" });
+    expect(row.expires_at).toBeGreaterThan(Date.now() + 3_500_000);
+    const everything = JSON.stringify([await rows("SELECT * FROM users"), await rows("SELECT * FROM connections"), await rows("SELECT * FROM sessions")]);
+    for (const secret of ["hevy-access", "hevy-refresh", "jane", b.cookies.get("__Host-session")!]) expect(everything).not.toContain(secret);
+    expect((await b.send("/")).text).toContain("Your connections");
+  });
+  it("sets protected cookies", async () => {
+    const b = new Browser(), { state } = await b.begin("hevy");
+    const cookies = (await b.send(`/auth/hevy/callback?code=c&state=${state}`)).headers.getSetCookie();
+    const session = cookies.find(c => c.startsWith("__Host-session="))!;
+    for (const flag of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) expect(session).toContain(flag);
+  });
+  it("refuses a missing, wrong or reused state without calling Hevy", async () => {
+    const b = new Browser(), { state } = await b.begin("hevy");
+    expect((await new Browser().send(`/auth/hevy/callback?code=c&state=${state}`)).location).toBe("/?notice=expired");
+    expect((await b.send("/auth/hevy/callback?code=c&state=wrong")).location).toBe("/?notice=expired");
+    expect((await b.send(`/auth/hevy/callback?code=c&state=${state}`)).location).toBe("/?notice=expired");
+    expect(calls).toHaveLength(0);
+  });
+  it("handles cancelling and failures", async () => {
+    const b = new Browser(), { state } = await b.begin("hevy");
+    expect((await b.send(`/auth/hevy/callback?error=access_denied&state=${state}`)).location).toBe("/?notice=cancelled");
+    for (const bad of [() => new Response("no", { status: 400 }), () => new Response("<html>"), () => Response.json({ access_token: "x" }), () => new Response("x".repeat(100_000))]) {
+      reply = bad;
+      expect((await b.connect("hevy")).location).toBe("/?notice=failed");
+    }
+    expect(await rows("SELECT * FROM users")).toHaveLength(0);
+  });
+  it("recognises the same person and keeps different people apart", async () => {
+    await new Browser().connect("hevy"); await new Browser().connect("hevy");
+    expect(await rows("SELECT * FROM users")).toHaveLength(1);
+    reply = () => hevyTokens("hevy-user-2");
+    await new Browser().connect("hevy");
+    expect(await rows("SELECT * FROM users")).toHaveLength(2);
+  });
+});
+
+describe("connecting intervals.icu", () => {
+  it("needs a Hevy sign-in first", async () => {
+    expect((await new Browser().send("/auth/intervals")).location).toBe("/?notice=sign_in_first");
+  });
+  it("asks for read-only calendar access and connects", async () => {
+    const b = new Browser(); await b.connect("hevy");
+    expect((await b.begin("intervals")).to.searchParams.get("scope")).toBe("CALENDAR:READ");
+    expect((await b.connect("intervals")).location).toBe("/?notice=intervals_connected");
+    expect(await rows("SELECT external_id FROM connections WHERE provider = 'intervals'")).toEqual([{ external_id: "2049151" }]);
+    expect((await b.send("/")).text).toContain("/disconnect/intervals");
+  });
+  it("refuses a grant without calendar access", async () => {
+    const b = new Browser(); await b.connect("hevy");
+    reply = () => icuTokens("ACTIVITY:READ");
+    expect((await b.connect("intervals")).location).toBe("/?notice=failed");
+  });
+  it("disconnects at intervals.icu and here, even if intervals.icu is down", async () => {
+    const b = new Browser(); await b.connect("hevy"); await b.connect("intervals");
+    reply = () => new Response(null, { status: 500 });
+    expect((await b.post("/disconnect/intervals")).location).toBe("/?notice=intervals_disconnected");
+    expect(calls.at(-1)).toMatchObject({ method: "DELETE", url: "https://intervals.icu/api/v1/disconnect-app", auth: "Bearer icu-access" });
+    expect(await rows("SELECT provider FROM connections")).toEqual([{ provider: "hevy" }]);
+  });
+});
+
+describe("account controls", () => {
+  it("blocks requests from other sites", async () => {
+    const b = new Browser(); await b.connect("hevy");
+    for (const path of ["/sign-out", "/disconnect/intervals", "/account/delete"]) {
+      expect((await b.post(path, "https://evil.test")).status).toBe(403);
+      expect((await b.send(path, { method: "POST" })).status).toBe(403);
+      expect((await b.send(path)).status).toBe(404);
+    }
+    expect(await rows("SELECT * FROM users")).toHaveLength(1);
+  });
+  it("ends the session on sign-out, even for a copied cookie", async () => {
+    const b = new Browser(); await b.connect("hevy");
+    const copy = new Browser(); copy.cookies = new Map(b.cookies);
+    await b.post("/sign-out");
+    expect((await copy.send("/")).text).not.toContain("Your connections");
+  });
+  it("deletes everything, and only for that person", async () => {
+    const a = new Browser(), other = new Browser();
+    await a.connect("hevy"); await a.connect("intervals");
+    reply = () => hevyTokens("hevy-user-2"); await other.connect("hevy");
+    expect((await a.post("/account/delete")).location).toBe("/?notice=deleted");
+    expect(await rows("SELECT hevy_user_id FROM users")).toEqual([{ hevy_user_id: "hevy-user-2" }]);
+    expect(await rows("SELECT * FROM connections")).toHaveLength(1);
+    expect(await rows("SELECT * FROM sessions")).toHaveLength(1);
+  });
+});
+
+describe("clean-up and page safety", () => {
+  it("shows the contact email on the privacy page", async () => {
+    await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
+    expect((await new Browser().send("/privacy")).text).toContain('href="mailto:hello@planner.test"');
+  });
+  it("removes expired sessions and accounts unused for a year", async () => {
+    const b = new Browser(); await b.connect("hevy");
+    const db = await mf.getD1Database("DB"), old = Date.now() - 366 * 86_400_000;
+    await db.prepare("INSERT INTO users VALUES ('old', 'old-hevy', ?, ?)").bind(old, old).run();
+    await db.prepare("INSERT INTO sessions VALUES ('expired', (SELECT id FROM users WHERE id != 'old'), 1)").run();
+    await (await mf.getWorker()).scheduled({ cron: "17 3 * * *" });
+    expect(await rows("SELECT hevy_user_id FROM users")).toEqual([{ hevy_user_id: "hevy-user-1" }]);
+    expect(await rows("SELECT * FROM sessions")).toHaveLength(1);
+  });
+  it("ignores unknown notices and sets security headers", async () => {
+    const r = await new Browser().send("/?notice=%3Cscript%3E");
+    expect(r.text).not.toContain("<script");
+    expect(r.text).not.toContain('class="notice"');
+    expect(r.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    expect(r.headers.get("Referrer-Policy")).toBe("same-origin");
+    expect(r.headers.get("Cache-Control")).toBe("no-store");
+  });
+});

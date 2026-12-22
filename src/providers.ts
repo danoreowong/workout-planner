@@ -1,0 +1,83 @@
+import { validKey } from "./crypto";
+
+export type Provider = "hevy" | "intervals";
+export type Grant = { externalId: string; accessToken: string; refreshToken: string | null; expiresAt: number | null };
+export class ProviderError extends Error {}
+
+const TIMEOUT_MS = 8_000;
+const MAX_BODY = 64 * 1024;
+
+export function isReady(env: Env, provider: Provider): boolean {
+  const [id, secret] = credentials(env, provider);
+  return Boolean(id && secret && validKey(env.TOKEN_KEY));
+}
+
+const credentials = (env: Env, provider: Provider) =>
+  provider === "hevy" ? [env.HEVY_CLIENT_ID, env.HEVY_CLIENT_SECRET] : [env.INTERVALS_CLIENT_ID, env.INTERVALS_CLIENT_SECRET];
+
+export const redirectUri = (env: Env, provider: Provider) => `${env.APP_ORIGIN}/auth/${provider}/callback`;
+
+export function authorizeUrl(env: Env, provider: Provider, state: string): string {
+  const url = new URL(provider === "hevy" ? "https://hevy.com/oauth/authorize" : "https://intervals.icu/oauth/authorize");
+  url.searchParams.set("client_id", credentials(env, provider)[0]);
+  url.searchParams.set("redirect_uri", redirectUri(env, provider));
+  // Hevy scopes are fixed when the app is created, so only intervals.icu takes them here.
+  if (provider === "intervals") url.searchParams.set("scope", "CALENDAR:READ");
+  url.searchParams.set("state", state);
+  return url.toString();
+}
+
+export async function exchangeCode(env: Env, provider: Provider, code: string): Promise<Grant> {
+  const [client_id, client_secret] = credentials(env, provider);
+  const response = await fetch(provider === "hevy" ? "https://hevy.com/api/token" : "https://intervals.icu/api/oauth/token", {
+    method: "POST",
+    body: new URLSearchParams({ grant_type: "authorization_code", code, client_id, client_secret }),
+    redirect: "manual",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new ProviderError(`${provider} token exchange returned ${response.status}`);
+  }
+  const data = await readJson(response);
+  const accessToken = text(data.access_token);
+  if (provider === "hevy") {
+    const externalId = text(data.user_id), refreshToken = text(data.refresh_token);
+    if (!accessToken || !externalId || !refreshToken || typeof data.expires_in !== "number") throw new ProviderError("hevy token response is missing fields");
+    return { externalId, accessToken, refreshToken, expiresAt: Date.now() + data.expires_in * 1000 };
+  }
+  const externalId = text((data.athlete as { id?: unknown } | undefined)?.id);
+  if (!accessToken || !externalId) throw new ProviderError("intervals token response is missing fields");
+  if (!/(^|[\s,])CALENDAR:(READ|WRITE)($|[\s,])/.test(text(data.scope) ?? "")) throw new ProviderError("intervals calendar access was not granted");
+  // intervals.icu issues no refresh token or expiry.
+  return { externalId, accessToken, refreshToken: null, expiresAt: null };
+}
+
+// Tells intervals.icu to drop the connection, which also stops its webhooks. Hevy has no equivalent call.
+export async function revokeIntervals(accessToken: string): Promise<void> {
+  const response = await fetch("https://intervals.icu/api/v1/disconnect-app", {
+    method: "DELETE", headers: { Authorization: `Bearer ${accessToken}` }, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new ProviderError(`intervals disconnect returned ${response.status}`);
+}
+
+const text = (value: unknown) => typeof value === "string" && value ? value : typeof value === "number" ? String(value) : null;
+
+async function readJson(response: Response): Promise<Record<string, unknown>> {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let body = "", size = 0;
+  while (reader) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY) { await reader.cancel(); throw new ProviderError("response too large"); }
+    body += decoder.decode(value, { stream: true });
+  }
+  try {
+    const data: unknown = JSON.parse(body + decoder.decode());
+    if (data && typeof data === "object") return data as Record<string, unknown>;
+  } catch {}
+  throw new ProviderError("response was not JSON");
+}

@@ -1,0 +1,23 @@
+{
+  "name": "workout-planner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "types": "wrangler types --include-runtime=false --env-file .dev.vars.example",
+    "check": "tsc --noEmit",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "npm run build && vitest run",
+    "dev": "wrangler d1 migrations apply workout-planner --local && wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261210.1",
+    "@types/node": "24.19.1",
+    "miniflare": "5.20261208.1",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.173.1"
+  }
+}
