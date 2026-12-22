@@ -60,7 +60,8 @@ ${example()}
 <section class="split">
 <h2>Why it exists</h2>
 <div>
-<p>Strength training can make you a more efficient <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12881108/">cyclist</a> and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC11052887/">runner</a>. Fitting it around your intervals, and keeping track of progress in both, is harder than it should be.</p>
+<p>Lifting can help you <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12881108/">ride</a> and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC11052887/">run</a> more efficiently. It also keeps your muscles and bones strong, and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3554602/">cycling does little for bones</a>. The NHS recommends <a href="https://www.nhs.uk/live-well/exercise/physical-activity-guidelines-for-adults-aged-19-to-64/">strength work at least two days a week</a>.</p>
+<p>Fitting that around your intervals, and keeping track of progress in both, is harder than it should be.</p>
 <p>intervals.icu is great at planning your training. Hevy is great at logging sets and showing your lifts go up. This joins them, so you can use each for what it's best at.</p>
 </div>
 </section>
