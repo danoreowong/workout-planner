@@ -1,4 +1,5 @@
 import { CSS_PATH, FONT_PATH, LOGO_PATH } from "./assets";
+import { INSTRUCTIONS } from "./guide";
 import type { Kind, Match, Matches, Suggestion, Template } from "./match";
 import { matchFor } from "./match";
 import type { Plan, PlannedExercise, PlannedSet } from "./plan";
@@ -87,6 +88,7 @@ ${example()}
 <li>It only changes routines it made, or ones you hand over to it. The rest of your Hevy account is left alone.</li>
 <li>If you move, edit or miss a session, the routine follows your calendar.</li>
 <li>It's free, and works with free Hevy and intervals.icu accounts.</li>
+<li>If you plan with ChatGPT, Claude or another assistant, <a href="/plan-with-ai">give it these instructions</a> and it will write sessions this app can read.</li>
 </ul>
 </section>`;
 }
@@ -130,6 +132,21 @@ ${button("/account/delete", "Delete everything", "danger")}</details>
 </div></section>`;
 }
 
+// Selecting the whole block with one tap is plain CSS, so the site still needs no scripts.
+export const assistantPage = () => page("Plan with an AI assistant – Workout Planner", `<h1>Plan with an AI assistant</h1>
+<p class="lead">If you plan your training with ChatGPT, Claude or another assistant, give it these instructions. It will write gym sessions this app can read.</p>
+<section class="split"><h2>How to use it</h2><ol>
+<li>Copy the instructions into your assistant.</li>
+<li>Tell it about your week, and check the sessions it suggests.</li>
+<li>If it can edit your intervals.icu calendar, ask it to add them. If not, add a Weight Training workout yourself and paste each session into its description.</li>
+</ol></section>
+<section class="split"><h2>Instructions to copy</h2><div>
+<p id="copy">Tap or click the text to select all of it, then copy.</p>
+<pre class="copy" tabindex="0" role="region" aria-labelledby="copy">${escape(INSTRUCTIONS)}</pre>
+</div></section>
+<section class="split"><h2>Your data</h2><div><p>This app never talks to your assistant, and nothing from your account is sent to it. The instructions are only text that you copy.</p></div></section>
+<p><a href="/">Back to the home page</a></p>`);
+
 export const messagePage = (title: string, message: string, status: number) =>
   page(title, `<h1>${escape(title)}</h1><p>${escape(message)}</p><p><a href="/">Back to the home page</a></p>`, status);
 
@@ -172,6 +189,7 @@ ${sessions.length ? sessions.map(item => sessionSection(item, matches)).join("\n
     : `<p>There are no gym sessions on your intervals.icu calendar for the next two weeks. Add one with the type Weight Training, with each exercise on its own line, such as “- Squat 60 kg 3×5”.</p>`}
 ${sync && !held ? syncSection(sync) : ""}
 ${saved.length ? `<section class="split"><h2>Saved matches</h2><details><summary>Show ${saved.length === 1 ? "1 match" : `${saved.length} matches`}</summary><ul class="saved">${saved.map(savedMatch).join("")}</ul></details></section>` : ""}
+<p><a href="/plan-with-ai">Plan with an AI assistant</a></p>
 <p><a href="/">Back to your connections</a></p>`);
 }
 

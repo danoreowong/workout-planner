@@ -43,6 +43,7 @@ button.danger{background:none;border-color:var(--danger);color:var(--danger)}
 .kg15{width:21px;background:#efc12f}
 .kg10{width:17px;background:#2fa35c}
 .routine b{display:block;font-size:1.25rem;line-height:1.3}
+.copy{margin:0;border:2px solid var(--steel);border-radius:4px;padding:1rem;font:inherit;font-size:1rem;white-space:pre-wrap;overflow-wrap:anywhere;max-width:62ch;-webkit-user-select:all;user-select:all;cursor:copy}
 .split{border-top:1px solid var(--line);padding:1.25rem 0 1.5rem}
 .split h2{margin-bottom:.5rem}
 .split>:last-child>:last-child,.split>:last-child{margin-bottom:0}

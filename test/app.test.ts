@@ -188,6 +188,15 @@ describe("account controls", () => {
   });
 });
 
+describe("planning with an AI assistant", () => {
+  it("is open to everyone, linked from the home page, and calls no one", async () => {
+    const page = await new Browser().send("/plan-with-ai");
+    expect(page.status).toBe(200); expect(page.text).toContain("Squat 100 kg 3×5, wu 40×10, 70×5"); expect(page.text).not.toContain("<script");
+    expect((await new Browser().send("/")).text).toContain('href="/plan-with-ai"');
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("clean-up and page safety", () => {
   it("shows the contact email on the privacy page", async () => {
     await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });

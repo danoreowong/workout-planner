@@ -1,4 +1,5 @@
 import { asset } from "./assets";
+import { assistantPage } from "./pages";
 import { randomToken, sameSecret } from "./crypto";
 import { canHold, KINDS, nameKey, suggest, unmatched, type Kind, type Match } from "./match";
 import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
@@ -43,6 +44,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") return homePage(env, await user(), searchParams.get("notice"));
     if (pathname === "/privacy") return privacyPage(env);
+    if (pathname === "/plan-with-ai") return assistantPage();
     if (pathname === "/sessions") {
       const current = await user();
       if (!current) return goHome("sign_in_first");
