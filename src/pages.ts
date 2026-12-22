@@ -26,10 +26,10 @@ function page(title: string, main: string, status = 200): Response {
 <title>${escape(title)}</title>
 <meta name="description" content="Keeps your next planned gym session from intervals.icu ready to start in Hevy.">
 <link rel="stylesheet" href="/style.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316181d'/%3E%3Crect x='7' y='6' width='6' height='20' rx='2' fill='%23d23b30'/%3E%3Crect x='15' y='9' width='5' height='14' rx='2' fill='%23efc12f'/%3E%3Crect x='22' y='14.5' width='5' height='3' rx='1' fill='%23c9ced6'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 </head>
 <body>
-<header><a class="brand" href="/">Workout Planner</a></header>
+<header><a class="brand" href="/"><img src="/logo.svg" alt="" width="36" height="36">Workout Planner</a></header>
 <main>
 ${main}
 </main>

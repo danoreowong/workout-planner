@@ -195,6 +195,12 @@ describe("clean-up and page safety", () => {
     expect(await rows("SELECT hevy_user_id FROM users")).toEqual([{ hevy_user_id: "hevy-user-1" }]);
     expect(await rows("SELECT * FROM sessions")).toHaveLength(1);
   });
+  it("serves the logo and uses it as the icon", async () => {
+    const b = new Browser(), logo = await b.send("/logo.svg");
+    expect(logo.headers.get("Content-Type")).toBe("image/svg+xml");
+    expect(logo.text).toMatch(/^<svg /);
+    expect((await b.send("/")).text).toContain('<link rel="icon" type="image/svg+xml" href="/logo.svg">');
+  });
   it("ignores unknown notices and sets security headers", async () => {
     const r = await new Browser().send("/?notice=%3Cscript%3E");
     expect(r.text).not.toContain("<script");

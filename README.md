@@ -25,7 +25,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/providers.ts` | Hevy and intervals.icu OAuth |
 | `src/store.ts` | Accounts, sessions and connections in D1 |
 | `src/crypto.ts` | Token encryption (AES-256-GCM) |
-| `src/pages.ts`, `src/style.ts` | The pages |
+| `src/pages.ts`, `src/style.ts`, `src/logo.ts` | The pages |
 | `migrations/` | Database schema |
 
 ## Run it locally
