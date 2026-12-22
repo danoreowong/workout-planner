@@ -3,7 +3,8 @@ import type { Kind, Match, Matches, Suggestion, Template } from "./match";
 import { matchFor } from "./match";
 import type { Plan, PlannedExercise, PlannedSet } from "./plan";
 import { isReady, type Provider } from "./providers";
-import { day, type Session } from "./routine";
+import { day, type HevyRoutine, type Session } from "./routine";
+import type { HevyCopy, Surprise } from "./send";
 import type { User } from "./store";
 
 const REPO = "https://github.com/danoreowong/workout-planner";
@@ -120,7 +121,7 @@ function account(env: Env, user: User): string {
 <section class="split"><h2>Hevy</h2><div><p><strong>Connected.</strong> To end access from Hevy's side too, open your Hevy profile settings and find “Apps and AI plugins”.</p></div></section>
 <section class="split"><h2>intervals.icu</h2><div>${intervals}</div></section>
 <section class="split"><h2>Your account</h2><div>
-${connected ? `<p><a class="button" href="/sessions">See your gym sessions</a></p><p>Sending sessions to Hevy is the next part to be built, so nothing in Hevy has changed yet.</p>` : ""}
+${connected ? `<p><a class="button" href="/sessions">See your gym sessions</a></p>` : ""}
 ${button("/sign-out", "Sign out", "quiet")}
 <details><summary>Delete my account</summary>
 <p>This deletes your connections and everything stored about you here, straight away. Your Hevy routines and workouts stay as they are.</p>
@@ -137,7 +138,7 @@ export function accessEndedPage(provider: Provider): Response {
 }
 
 export type SessionsView = {
-  sessions: { session: Session; plan: Plan }[];
+  sessions: { session: Session & { id: string }; plan: Plan; state: "waiting" | "ready" | "sent" | "changed" }[];
   matches: Matches;
   toMatch: { name: string; kind: Kind; suggestion: Suggestion }[];
   templates: Template[];
@@ -147,6 +148,8 @@ const SESSION_NOTICES: Record<string, string> = {
   saved: "Matches saved.",
   some: "Some matches weren't saved. Pick an exercise from Hevy's list that can hold the weight or time you planned.",
   forgotten: "Match removed.",
+  sent: "Sent to Hevy. It's in your routines, named after the session and its date.",
+  not_ready: "That session can't be sent as it is. It may have moved, or an exercise may need a match.",
 };
 
 export function sessionsPage(view: SessionsView): Response {
@@ -155,10 +158,9 @@ export function sessionsPage(view: SessionsView): Response {
   const saved = [...matches.values()];
   return page("Your next gym sessions – Workout Planner", `${message}<h1>Your next gym sessions</h1>
 ${toMatch.length ? matchForm(toMatch, templates) : ""}
-${sessions.length ? sessions.map(({ session, plan }) => sessionSection(session, plan, matches)).join("\n")
+${sessions.length ? sessions.map(item => sessionSection(item, matches)).join("\n")
     : `<p>There are no gym sessions on your intervals.icu calendar for the next two weeks. Add one with the type Weight Training, with each exercise on its own line, such as “- Squat 60 kg 3×5”.</p>`}
 ${saved.length ? `<section class="split"><h2>Saved matches</h2><details><summary>Show ${saved.length === 1 ? "1 match" : `${saved.length} matches`}</summary><ul class="saved">${saved.map(savedMatch).join("")}</ul></details></section>` : ""}
-<p>Nothing is sent to Hevy yet. That's the next part to be built.</p>
 <p><a href="/">Back to your connections</a></p>`);
 }
 
@@ -184,21 +186,64 @@ ${toMatch.map(row).join("\n")}
 const savedMatch = ({ key, kind, title }: Match) => `<li><span><b>${escape(title)}</b><br>for “${escape(key)}” ${KIND_HINT[kind]}</span>
 <form method="post" action="/matches/forget"><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Remove the match for ${escape(key)}">Remove</button></form></li>`;
 
-function sessionSection(session: Session, plan: Plan, matches: Matches): string {
+function sessionSection({ session, plan, state }: SessionsView["sessions"][number], matches: Matches): string {
   const waiting = plan.exercises.filter(exercise => !matchFor(exercise, matches)).length, problems = plan.problems.length;
   const status = [
     waiting && `${waiting} ${waiting === 1 ? "exercise needs" : "exercises need"} a match`,
     problems && `${problems} ${problems === 1 ? "line" : "lines"} couldn't be read`,
-  ].filter(Boolean).join(", ") || (plan.exercises.length ? "Ready" : "No exercises found");
+  ].filter(Boolean).join(", ") || (plan.exercises.length ? "" : "No exercises found");
+  const inHevy = { waiting: "", ready: "Not in Hevy yet", sent: "In Hevy, ready to start", changed: "Changed since you sent it" }[state];
+  const action = { waiting: "", ready: "Review and send", sent: "", changed: "Review the change" }[state];
   return `<section class="split session"><h2>${day(session.date, true)}</h2><div>
 <h3>${escape(session.name || "Gym session")}</h3>
-<p>${status}</p>
-${plan.exercises.length ? `<ul>${plan.exercises.map(exercise => {
-    const match = matchFor(exercise, matches);
-    return `<li><b>${escape(match?.title ?? exercise.name)}</b><br>${escape(describeSets(exercise))}${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}</li>`;
-  }).join("")}</ul>` : ""}
+<p>${[inHevy, status].filter(Boolean).join(". ")}</p>
+${exerciseList(plan, matches)}
 ${problems ? `<p><strong>Not included until you fix it in intervals.icu:</strong></p><ul>${plan.problems.map(({ line, reason }) => `<li>“${escape(line)}” ${escape(reason)}</li>`).join("")}</ul>` : ""}
+${action ? `<p><a class="button" href="/sessions/send?event=${encodeURIComponent(session.id)}">${action}</a></p>` : ""}
 </div></section>`;
+}
+
+const exerciseList = (plan: Plan, matches: Matches) => plan.exercises.length ? `<ul>${plan.exercises.map(exercise => {
+  const match = matchFor(exercise, matches);
+  return `<li><b>${escape(match?.title ?? exercise.name)}</b><br>${escape(describeSets(exercise))}${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}</li>`;
+}).join("")}</ul>` : "";
+
+export type SendView = {
+  session: Session & { id: string }; plan: Plan; matches: Matches; routine: HevyRoutine; hash: string; notice: string | null;
+  replaces: string | null; edited: boolean; update: boolean; surprises: Surprise[]; handOver: HevyCopy[] | null;
+};
+const SEND_NOTICES: Record<string, string> = {
+  changed: "This session changed while you were looking at it, so nothing was sent. Here's the new version.",
+  busy: "This is already being sent. Give it a minute, then check Hevy.",
+  full: "Your free Hevy account already has 4 routines, so Hevy won't add another. Choose one below for this app to use instead.",
+  refused: "Hevy didn't accept this routine, so nothing was changed. Please try again, or check your exercise matches.",
+  unknown: "Hevy didn't confirm this in time. It may have worked, so check Hevy. If it isn't there, wait a minute and send again.",
+};
+
+export function sendPage({ session, plan, matches, routine, hash, notice, replaces, edited, update, surprises, handOver }: SendView): Response {
+  const message = notice && Object.hasOwn(SEND_NOTICES, notice) ? `<p class="notice" role="status">${SEND_NOTICES[notice]}</p>` : "";
+  const where = replaces === null ? handOver ? "" : `<p>This makes a new routine in a Hevy folder called “Up next”.</p>`
+    : update ? `<p>This updates the routine “${escape(replaces)}”.</p>` : `<p>This replaces “${escape(replaces)}” in the routine this app fills. Workouts you've already logged aren't affected.</p>`;
+  const checks = [
+    ...surprises.map(({ title, planned, last }) => `<strong>${escape(title)}:</strong> you planned ${escape(planned)}, but did ${escape(last)} last time.`),
+    ...plan.problems.map(({ line, reason }) => `<strong>Not included:</strong> “${escape(line)}” ${escape(reason)}`),
+    ...(edited ? ["<strong>You've changed this routine in Hevy</strong> since it was last sent. Sending replaces your changes."] : []),
+  ];
+  return page(`${session.name || "Gym session"} – Workout Planner`, `${message}<h1>Send this to Hevy?</h1>
+${checks.length ? `<section class="split"><h2>Check first</h2><ul>${checks.map(check => `<li>${check}</li>`).join("")}</ul></section>` : ""}
+<section class="split"><h2>In Hevy</h2><div>
+<h3>${escape(routine.title)}</h3>
+${exerciseList(plan, matches)}
+<p class="routine-notes">${routine.notes.split("\n").map(escape).join("<br>")}</p>
+</div></section>
+<section class="split"><h2>${handOver ? "Choose a routine" : "Send"}</h2><div>
+${where}
+<form method="post" action="/sessions/send"><input type="hidden" name="event" value="${escape(session.id)}"><input type="hidden" name="hash" value="${hash}">
+${handOver ? `<p>Everything in the routine you choose is <strong>replaced for good</strong>, now and each time you send a session. Pick one you don't need.</p>
+<fieldset><label for="routine">Routine to replace</label><select id="routine" name="routine" required><option value="">Choose one</option>${handOver.map(({ id, title }) => `<option value="${escape(id)}">${escape(title)}</option>`).join("")}</select></fieldset>` : ""}
+<button>${handOver ? "Replace it and send" : update ? "Update in Hevy" : "Send to Hevy"}</button></form>
+<p><a href="/sessions">Back to your sessions</a></p>
+</div></section>`);
 }
 
 /** "warm-up 10 at 40 kg, 2 sets of 3 at 112.5 kg" */
@@ -226,7 +271,7 @@ export function privacyPage(env: Env): Response {
     ["Planned gym sessions for the next 14 days: name, date, duration, description", "intervals.icu", "To fill your “Up next” routines. The app stores each session's ID and date and a fingerprint (hash) of its description, not the text"],
     ["Workouts you have logged, and Hevy's exercise list", "Hevy", "To match exercise names in your plan, and to see when a planned session has been done. Workout history is read, not stored"],
     ["Exercise matches you confirm", "You", "So you only confirm each name once"],
-    ["IDs of the “Up next” folder and the routines the app fills", "Hevy", "To update the right routine and never touch any others"],
+    ["ID of the routine the app fills, and a fingerprint (hash) of what it last wrote there", "Hevy", "To update the right routine, never touch any others, and notice if you've changed it"],
     ["Sync settings, such as auto-sync, number of sessions and time zone", "You", "To sync the way you chose"],
   ];
   return page("Privacy notice – Workout Planner", `<article>

@@ -13,7 +13,7 @@ An independent companion app, not made or endorsed by Hevy or intervals.icu. Bei
 - [x] Turn a written session into exercises and sets
 - [x] Read planned sessions from the calendar
 - [x] Match exercise names to Hevy's
-- [ ] Preview, approve and send to an "Up next" routine
+- [x] Preview, approve and send to an "Up next" routine
 - [ ] Refill when a session is logged, missed or changed
 
 ## How it's built
@@ -24,6 +24,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | --- | --- |
 | `src/index.ts` | Routes, cookies, security headers, daily clean-up |
 | `src/providers.ts` | Hevy and intervals.icu OAuth |
+| `src/send.ts` | Writes a session to Hevy, and only to the one routine it may change |
 | `src/store.ts` | Accounts, sessions, connections, matches and Hevy token renewal in D1 |
 | `src/plan.ts` | Reads the text of a planned session into exercises and sets |
 | `src/sources.ts` | Reads the calendar, Hevy's exercises and recent workouts |
