@@ -96,7 +96,11 @@ describe("signing in with Hevy", () => {
     expect(row.expires_at).toBeGreaterThan(Date.now() + 3_500_000);
     const everything = JSON.stringify([await rows("SELECT * FROM users"), await rows("SELECT * FROM connections"), await rows("SELECT * FROM sessions")]);
     for (const secret of ["hevy-access", "hevy-refresh", "jane", b.cookies.get("__Host-session")!]) expect(everything).not.toContain(secret);
-    expect((await b.send("/")).text).toContain("Your connections");
+    const signedIn = (await b.send("/")).text;
+    expect(signedIn).toContain("/sign-out");
+    expect(signedIn).toContain("<h1>Now connect intervals.icu</h1>");
+    await b.connect("intervals");
+    expect((await b.send("/")).text).toContain("<h1>Your connections</h1>");
   });
   it("sets protected cookies", async () => {
     const b = new Browser(), { state } = await b.begin("hevy");
@@ -168,7 +172,7 @@ describe("account controls", () => {
     const b = new Browser(); await b.connect("hevy");
     const copy = new Browser(); copy.cookies = new Map(b.cookies);
     await b.post("/sign-out");
-    expect((await copy.send("/")).text).not.toContain("Your connections");
+    expect((await copy.send("/")).text).not.toContain("/sign-out");
   });
   it("deletes everything, and only for that person", async () => {
     const a = new Browser(), other = new Browser();
@@ -195,11 +199,21 @@ describe("clean-up and page safety", () => {
     expect(await rows("SELECT hevy_user_id FROM users")).toEqual([{ hevy_user_id: "hevy-user-1" }]);
     expect(await rows("SELECT * FROM sessions")).toHaveLength(1);
   });
+  it("gives styles, logo and font an address that changes with their content, so pages never use an old copy", async () => {
+    const b = new Browser(), home = await b.send("/");
+    const paths = [...home.text.matchAll(/(?:href|src)="(\/(?:style\.css|logo\.svg|font\.woff2)\?v=\w+)"/g)].map(m => m[1]);
+    expect(new Set(paths).size).toBe(3);
+    for (const path of paths) expect((await b.send(path)).headers.get("Cache-Control")).toContain("immutable");
+    const css = await b.send(paths.find(p => p.startsWith("/style"))!);
+    expect(css.text).toContain(paths.find(p => p.startsWith("/font"))!);
+    expect((await b.send("/style.css?v=old")).headers.get("Cache-Control")).toBe("no-cache");
+    expect(home.headers.get("Content-Security-Policy")).toContain("font-src 'self'");
+  });
   it("serves the logo and uses it as the icon", async () => {
     const b = new Browser(), logo = await b.send("/logo.svg");
     expect(logo.headers.get("Content-Type")).toBe("image/svg+xml");
     expect(logo.text).toMatch(/^<svg /);
-    expect((await b.send("/")).text).toContain('<link rel="icon" type="image/svg+xml" href="/logo.svg">');
+    expect((await b.send("/")).text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg\?v=\w+">/);
   });
   it("ignores unknown notices and sets security headers", async () => {
     const r = await new Browser().send("/?notice=%3Cscript%3E");

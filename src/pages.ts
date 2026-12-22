@@ -1,3 +1,4 @@
+import { CSS_PATH, FONT_PATH, LOGO_PATH } from "./assets";
 import { isReady } from "./providers";
 import type { User } from "./store";
 
@@ -25,17 +26,18 @@ function page(title: string, main: string, status = 200): Response {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escape(title)}</title>
 <meta name="description" content="Keeps your next planned gym session from intervals.icu ready to start in Hevy.">
-<link rel="stylesheet" href="/style.css">
-<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<link rel="preload" href="${FONT_PATH}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="${CSS_PATH}">
+<link rel="icon" type="image/svg+xml" href="${LOGO_PATH}">
 </head>
 <body>
-<header><a class="brand" href="/"><img src="/logo.svg" alt="" width="36" height="36">Workout Planner</a></header>
+<header><a class="brand" href="/"><img src="${LOGO_PATH}" alt="" width="40" height="40">Workout Planner</a></header>
 <main>
 ${main}
 </main>
 <footer>
-<p>Workout Planner is an independent companion app. It isn't made or endorsed by Hevy or intervals.icu.</p>
-<p><a href="/privacy">Privacy</a> <a href="${REPO}">Source code</a></p>
+<p><a href="/privacy">Privacy notice</a> <a href="${REPO}">Source code on GitHub</a></p>
+<p>An independent app. Hevy and intervals.icu didn't make it and don't endorse it.</p>
 </footer>
 </body>
 </html>`, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -48,69 +50,81 @@ export function homePage(env: Env, user: User | null, notice: string | null): Re
   return page("Workout Planner", message + (user ? account(env, user) : welcome(env)));
 }
 
+// "redy" is deliberate: a play on Hevy.
 function welcome(env: Env): string {
-  return `<section class="hero">
-<h1>Your next gym session, ready to start in Hevy</h1>
-<p class="lead">Plan your gym sessions in intervals.icu, next to your rides and runs. Workout Planner turns the next one into a Hevy routine, and refills it when you're done.</p>
-${isReady(env, "hevy")
-    ? `<p><a class="button" href="/auth/hevy">Continue with Hevy</a></p>`
-    : `<p class="soon">Still being built. Sign-in opens soon.</p>`}
-</section>
+  return `<h1>Your next gym session, redy in Hevy</h1>
+<p class="lead">For endurance athletes who lift. Plan your rides, runs and gym sessions together in intervals.icu, and the next gym session is waiting in Hevy as a routine.</p>
+${isReady(env, "hevy") ? `<p><a class="button" href="/auth/hevy">Sign in with Hevy</a></p>` : `<p><strong>Sign-in opens soon.</strong></p>`}
+<p class="steps">You'll sign in with your Hevy account, then connect intervals.icu. There's no new account or password to set up.</p>
 ${example()}
-<section class="points">
-<div><h2>You approve what's sent</h2><p>See each session before it goes to Hevy, or turn on auto-sync once you trust it.</p></div>
-<div><h2>Your routines stay yours</h2><p>The app only changes routines it made or that you handed over.</p></div>
-<div><h2>Plans change</h2><p>Move, edit or miss a session and the routine catches up with your calendar.</p></div>
+<section class="split">
+<h2>Why it exists</h2>
+<div>
+<p>Strength training can make you a more efficient <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12881108/">cyclist</a> and <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC11052887/">runner</a>. Fitting it around your intervals, and keeping track of progress in both, is harder than it should be.</p>
+<p>intervals.icu is great at planning your training. Hevy is great at logging sets and showing your lifts go up. This joins them, so you can use each for what it's best at.</p>
+</div>
+</section>
+<section class="split">
+<h2>How it fits together</h2>
+<ol>
+<li>Plan your whole week in intervals.icu.</li>
+<li>Workout Planner sets up your next gym session in Hevy.</li>
+<li>Do the session and log your sets in Hevy.</li>
+<li>intervals.icu's own Hevy connection brings the finished workout back to your calendar.</li>
+</ol>
+</section>
+<section class="split">
+<h2>What to expect</h2>
+<ul>
+<li>You check each session before it's sent. Once you trust it, you can turn on auto-sync.</li>
+<li>It only changes routines it made, or ones you hand over to it. The rest of your Hevy account is left alone.</li>
+<li>If you move, edit or miss a session, the routine follows your calendar.</li>
+<li>It's free, and works with free Hevy and intervals.icu accounts.</li>
+</ul>
 </section>`;
 }
 
-// Plate colours follow the competition standard: 25 kg red, 15 kg yellow, 5 kg white.
+// Each line runs as one barbell from the plan to the routine. Plates are per side on a 20 kg bar, heaviest first,
+// in competition colours: 25 kg red, 20 kg blue, 15 kg yellow, 10 kg green.
 function example(): string {
-  const bar = (label: string, plates: string[]) => `<span class="bar" role="img" aria-label="${label}">${plates.map(p => `<i class="p${p}"></i>`).join("")}</span>`;
-  return `<section class="example" aria-label="Example">
-<div class="plan">
-<p class="where">Your plan in intervals.icu</p>
-<pre>Tue 5 Jan  Lower body
-
-- Squat 100 kg 3×5
-- Romanian deadlift 80 kg 3×8–10
-- Plank 3×45s</pre>
-</div>
-<div class="routine">
-<p class="where">Up next in Hevy</p>
-<p class="session">Lower body <span>Tue 5 Jan</span></p>
+  const lift = (typed: string, plates: number[], name: string, sets: string) => `<li>
+<span class="typed">${typed}</span>
+<span class="bar" role="img" aria-label="${plates.join(", ")} kg each side"><i class="shaft"></i><i class="collar"></i>${plates.map(kg => `<i class="plate kg${kg}"></i>`).join("")}<i class="sleeve"></i></span>
+<span class="routine"><b>${name}</b> ${sets}</span>
+</li>`;
+  return `<section class="example" aria-label="Example session">
+<p class="key">You write the line above each bar in intervals.icu. You start the one below it in Hevy.</p>
+<div class="ends"><p>What you write in intervals.icu</p><p>What you start in Hevy</p></div>
 <ul>
-<li>${bar("25 and 15 kg plates each side", ["25", "15"])}<b>Squat (Barbell)</b><span>3 × 5 at 100 kg</span></li>
-<li>${bar("25 and 5 kg plates each side", ["25", "5"])}<b>Romanian Deadlift (Barbell)</b><span>3 × 8–10 at 80 kg</span></li>
-<li><span class="bar none"></span><b>Plank</b><span>3 × 45 s</span></li>
+${lift("Squat 130 kg 3×5", [25, 20, 10], "Squat (Barbell)", "3 sets of 5 at 130 kg")}
+${lift("Romanian deadlift 90 kg 3×8–10", [25, 10], "Romanian Deadlift (Barbell)", "3 sets of 8 to 10 at 90 kg")}
+${lift("OHP 50 kg 4×6", [15], "Overhead Press (Barbell)", "4 sets of 6 at 50 kg")}
 </ul>
-</div>
 </section>`;
 }
 
 function account(env: Env, user: User): string {
   const connected = user.connected.includes("intervals");
   const intervals = connected
-    ? `<p>The app can read your planned sessions but never change your calendar.</p>${button("/disconnect/intervals", "Disconnect", "quiet")}`
+    ? `<p><strong>Connected.</strong> The app can read your planned sessions but never change your calendar.</p>${button("/disconnect/intervals", "Disconnect", "quiet")}`
     : isReady(env, "intervals")
-      ? `<p>Connect it so the app can read your planned gym sessions. It can't change your calendar.</p><p><a class="button" href="/auth/intervals">Connect intervals.icu</a></p>`
-      : `<p>Waiting for intervals.icu to approve this app. You'll be able to connect it here.</p>`;
-  return `<h1 class="small">Your connections</h1>
-<section class="connections">
-<div><h2>Hevy <span class="on">Connected</span></h2><p>To end access from Hevy's side too, open your Hevy profile settings and find “Apps and AI plugins”.</p></div>
-<div><h2>intervals.icu ${connected ? `<span class="on">Connected</span>` : `<span class="off">Not connected</span>`}</h2>${intervals}</div>
-</section>
-${connected ? `<p class="soon">Sending sessions to Hevy is the next part to be built. Nothing is changed in Hevy yet.</p>` : ""}
-<section class="leave">
+      ? `<p><strong>Not connected.</strong> Connect it so the app can read your planned gym sessions. It can't change your calendar.</p><p><a class="button" href="/auth/intervals">Connect intervals.icu</a></p>`
+      : `<p><strong>Not open yet.</strong> Waiting for intervals.icu to approve this app. You'll be able to connect it here.</p>`;
+  const next = !connected && isReady(env, "intervals");
+  return `<h1>${next ? "Now connect intervals.icu" : "Your connections"}</h1>
+<section class="split"><h2>Hevy</h2><div><p><strong>Connected.</strong> To end access from Hevy's side too, open your Hevy profile settings and find “Apps and AI plugins”.</p></div></section>
+<section class="split"><h2>intervals.icu</h2><div>${intervals}</div></section>
+<section class="split"><h2>Your account</h2><div>
+${connected ? `<p>Sending sessions to Hevy is the next part to be built, so nothing in Hevy has changed yet.</p>` : ""}
 ${button("/sign-out", "Sign out", "quiet")}
 <details><summary>Delete my account</summary>
 <p>This deletes your connections and everything stored about you here, straight away. Your Hevy routines and workouts stay as they are.</p>
 ${button("/account/delete", "Delete everything", "danger")}</details>
-</section>`;
+</div></section>`;
 }
 
 export const messagePage = (title: string, message: string, status: number) =>
-  page(title, `<h1 class="small">${escape(title)}</h1><p>${escape(message)}</p><p><a href="/">Back to the home page</a></p>`, status);
+  page(title, `<h1>${escape(title)}</h1><p>${escape(message)}</p><p><a href="/">Back to the home page</a></p>`, status);
 
 export function privacyPage(env: Env): Response {
   const email = env.CONTACT_EMAIL && escape(env.CONTACT_EMAIL);
@@ -126,7 +140,7 @@ export function privacyPage(env: Env): Response {
     ["Sync settings, such as auto-sync, number of sessions and time zone", "You", "To sync the way you chose"],
   ];
   return page("Privacy notice – Workout Planner", `<article>
-<h1 class="small">Privacy notice</h1>
+<h1>Privacy notice</h1>
 <p>Last updated: 22 December 2026</p>
 <p>Workout Planner copies planned gym sessions from your intervals.icu calendar into your Hevy account as routines. It is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
 <h2>What the app collects</h2>
