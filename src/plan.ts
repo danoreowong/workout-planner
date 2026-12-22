@@ -55,7 +55,11 @@ export function readPlan(description: string): Plan {
       if (isBullet) plan.problems.push({ line: text, reason: "This is too long to read as an exercise." });
       continue;
     }
-    if (bulleted && !isBullet) { plan.notes.push(text); continue; }
+    if (bulleted && !isBullet) {
+      plan.notes.push(text);
+      if (looksLikeExercise(text)) plan.problems.push({ line: text, reason: "This looks like an exercise but has no bullet, so it was kept as a note. Start it with a dash to include it." });
+      continue;
+    }
     try {
       const exercise = readExercise(text);
       if (exercise) { plan.exercises.push(exercise); continue; }
@@ -72,6 +76,18 @@ export function readPlan(description: string): Plan {
     if (plan.exercises.filter(other => other.superset === exercise.superset).length < 2) exercise.superset = null;
   }
   return plan;
+}
+
+/** Just a name, sets and perhaps a weight: a forgotten bullet, not a sentence that mentions sets. */
+function looksLikeExercise(text: string): boolean {
+  if (/[.!?]$/.test(text)) return false;
+  try {
+    const exercise = readExercise(text);
+    return exercise !== null && !exercise.notes && exercise.name.split(" ").length <= 5;
+  } catch (error) {
+    if (error instanceof Unclear) return false;
+    throw error;
+  }
 }
 
 function readExercise(line: string): PlannedExercise | null {
@@ -164,6 +180,13 @@ function readExercise(line: string): PlannedExercise | null {
     throw new Unclear("There is a number with no unit. Write 100 kg, 225 lb or RPE 8.");
   }
   if (!weighed && WEIGHT.test(tail)) throw new Unclear("Put the weight next to the sets, such as 60 kg 3×5.");
+
+  // "Squat 100 kh": a mistyped unit would otherwise become part of the name and the weight would be lost.
+  const stray = /\p{L}.*[\s@](\d[\d.,]*\s*\p{L}{0,3})[\s,:]*$/u.exec(head);
+  if (stray && !/\d\s*(?:cm|mm|in|ft|m|s|deg)$/i.test(stray[1])) throw new Unclear(`“${stray[1].trim()}” isn't a weight this can read. Write it like 100 kg or 225 lb.`);
+
+  const strayAfter = !weighed && /^\s*,?\s*(?:@|at\b)?\s*(\d[\d.,]*\s*(?!(?:rm|s|m|x|h)\b)\p{L}{1,2})(?!\p{L})/iu.exec(tail);
+  if (strayAfter) throw new Unclear(`“${strayAfter[1].trim()}” isn't a weight this can read. Write it like 100 kg or 225 lb.`);
 
   const comma = head.indexOf(",");
   if (comma >= 0) { cues.unshift(head.slice(comma)); head = head.slice(0, comma); }
