@@ -1,6 +1,10 @@
 name: Deploy
-# Manual only: run from the Actions tab (works from a phone browser).
-on: workflow_dispatch
+# Runs when a pull request is merged into main. Can also be run by hand from the Actions tab.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', LICENSE]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency: deploy
@@ -24,3 +28,8 @@ jobs:
       - run: npm test
       - run: npx wrangler d1 migrations apply workout-planner --remote
       - run: npx wrangler deploy
+      - name: Check the live site
+        run: |
+          for page in / /privacy; do
+            curl --fail --silent --show-error --output /dev/null --retry 5 --retry-delay 5 --retry-all-errors "https://workout-planner.danoreowong.workers.dev$page"
+          done
