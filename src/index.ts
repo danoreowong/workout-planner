@@ -1,21 +1,22 @@
 import { asset } from "./assets";
 import { randomToken, sameSecret } from "./crypto";
-import { canHold, KINDS, matchFor, nameKey, suggest, unmatched, type Kind, type Match } from "./match";
-import { readPlan } from "./plan";
+import { canHold, KINDS, nameKey, suggest, unmatched, type Kind, type Match } from "./match";
 import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
-import { toRoutine } from "./routine";
-import { fingerprint, listRoutines, readRoutine, readSlot, sendRoutine, surprises } from "./send";
+import { listRoutines, readRoutine, readSlot, sendRoutine } from "./send";
+import { prepare, surprisesIn } from "./session";
 import { exercises, plannedSessions, recentWork } from "./sources";
 import { accessToken, cleanUp, currentToken, deleteUser, endSession, forgetMatch, readMatches, removeConnection, saveConnection, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
+import { dayIn, noteDone, readSync, runDue, setAuto, syncIfDue, syncNow } from "./sync";
+import { webhook } from "./webhooks";
 import { accessEndedPage, homePage, messagePage, privacyPage, sendPage, sessionsPage, type Notice } from "./pages";
 
 const SESSION = "__Host-session";
 const stateCookie = (provider: Provider) => `__Host-oauth-${provider}`;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
-      return secure(await route(request, env));
+      return secure(await route(request, env, ctx));
     } catch (error) {
       if (error instanceof AccessEnded) return secure(accessEndedPage(error.provider));
       log("request_failed", { path: new URL(request.url).pathname, error });
@@ -25,13 +26,16 @@ export default {
       return secure(messagePage("Something went wrong", "That didn't work, and nothing was changed in Hevy. Please try again.", 500));
     }
   },
-  async scheduled(_event, env) {
-    log("clean_up", await cleanUp(env));
+  async scheduled(event, env) {
+    if (event.cron === "*/5 * * * *") await runDue(env);
+    else log("clean_up", await cleanUp(env));
   },
 } satisfies ExportedHandler<Env>;
 
-async function route(request: Request, env: Env): Promise<Response> {
+async function route(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const { pathname, searchParams } = new URL(request.url);
+  const hook = pathname.match(/^\/webhooks\/(hevy|intervals)$/);
+  if (hook) return request.method === "POST" ? webhook(request, env, ctx, hook[1] as Provider) : new Response(null, { status: 405, headers: { Allow: "POST" } });
   const cookies = readCookies(request);
   const session = cookies.get(SESSION);
   const user = () => session ? userForSession(env, session) : Promise.resolve(null);
@@ -63,7 +67,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches", "/matches/forget", "/sessions/send"].includes(pathname)) {
+  if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches", "/matches/forget", "/sessions/send", "/auto-sync", "/sync"].includes(pathname)) {
     if (request.headers.get("Origin") !== env.APP_ORIGIN) return messagePage("Request blocked", "That request didn't come from this site.", 403);
     const current = await user();
     if (!session || !current) return goHome("sign_in_first", [clear(SESSION)]);
@@ -77,9 +81,21 @@ async function route(request: Request, env: Env): Promise<Response> {
       await forgetMatch(env, current.id, form.get("key") ?? "", form.get("kind") ?? "");
       return redirect("/sessions?notice=forgotten");
     }
+    if (pathname === "/auto-sync") {
+      const on = (await readForm(request)).get("on") === "1";
+      if (on && !(autoReady(env) && (await readSlot(env, current.id))?.routineId)) return redirect("/sessions?notice=send_first");
+      await setAuto(env, current.id, on, zoneOf(request));
+      if (on) await syncIfDue(env, current.id);
+      return redirect(`/sessions?notice=${on ? "auto_on" : "auto_off"}`);
+    }
+    if (pathname === "/sync") {
+      await syncNow(env, current.id);
+      return redirect("/sessions?notice=synced");
+    }
     if (pathname === "/sessions/send") return send(env, current, todayFor(request), await readForm(request));
     await revoke(env, current);
     if (pathname === "/disconnect/intervals") {
+      await setAuto(env, current.id, false, zoneOf(request));
       await removeConnection(env, current.id, "intervals");
       return goHome("intervals_disconnected");
     }
@@ -91,41 +107,45 @@ async function route(request: Request, env: Env): Promise<Response> {
 }
 
 async function showSessions(env: Env, user: User, today: string, notice: string | null): Promise<Response> {
-  const [planned, matches, slot] = await Promise.all([currentToken(env, user.id, "intervals").then(token => plannedSessions(token, today)), readMatches(env, user.id), readSlot(env, user.id)]);
-  const sessions = await Promise.all(planned.map(async session => {
-    const plan = readPlan(session.description), ready = plan.exercises.length > 0 && !unmatched(plan.exercises, matches).length;
-    const inHevy = slot?.eventId === session.id && slot.routineId;
-    const state = !ready ? "waiting" as const : !inHevy ? "ready" as const : slot.sentHash === await fingerprint(toRoutine(plan, session, matches)) ? "sent" as const : "changed" as const;
-    return { session, plan, state };
-  }));
-  const missing = unmatched(sessions.flatMap(({ plan }) => plan.exercises), matches).slice(0, MAX_CHOICES);
-  if (!missing.length) return sessionsPage({ sessions, matches, toMatch: [], templates: [], notice });
-  const token = await currentToken(env, user.id, "hevy");
-  const [templates, used] = await Promise.all([exercises(token), recentWork(token)]);
-  const suggestions = suggest(missing, templates, used);
-  return sessionsPage({ sessions, matches, toMatch: missing.map((item, i) => ({ ...item, suggestion: suggestions[i] })), templates, notice });
+  const [planned, matches, slot, sync] = await Promise.all([
+    currentToken(env, user.id, "intervals").then(token => plannedSessions(token, today)), readMatches(env, user.id), readSlot(env, user.id), readSync(env, user.id),
+  ]);
+  const prepared = await Promise.all(planned.map(session => prepare(session, matches)));
+  const missing = unmatched(prepared.flatMap(({ plan }) => plan.exercises), matches).slice(0, MAX_CHOICES);
+  // Hevy is only read when there is something to learn from it: a name to match, or whether a sent session has been done.
+  const token = missing.length || slot?.routineId ? await currentToken(env, user.id, "hevy") : null;
+  const [work, templates] = await Promise.all([token ? recentWork(token) : null, token && missing.length ? exercises(token) : []]);
+  const done = await noteDone(env, user.id, slot, work?.workouts ?? []);
+  const suggestions = work ? suggest(missing, templates, work.recent) : [];
+  return sessionsPage({
+    sessions: prepared.map(({ session, plan, routine, hash }) => ({
+      session, plan, state: done.has(session.id) ? "done" : !routine ? "waiting" : slot?.eventId !== session.id || !slot.routineId ? "ready" : slot.sentHash === hash ? "sent" : "changed",
+    })),
+    matches, toMatch: missing.map((item, i) => ({ ...item, suggestion: suggestions[i] })), templates, notice, sync: autoReady(env) && (slot?.routineId || sync.auto) ? sync : null,
+  });
 }
+
+/** Without the webhook secret, auto-sync couldn't hear about calendar changes, so it isn't offered. */
+const autoReady = (env: Env) => Boolean(env.INTERVALS_WEBHOOK_SECRET);
 
 /** The session exactly as it would be written to Hevy, or null if it can't be sent as it stands. */
 async function readyToSend(env: Env, user: User, today: string, eventId: string) {
   const [planned, matches] = await Promise.all([currentToken(env, user.id, "intervals").then(token => plannedSessions(token, today)), readMatches(env, user.id)]);
   const session = planned.find(({ id }) => id === eventId);
   if (!session) return null;
-  const plan = readPlan(session.description);
-  if (!plan.exercises.length || unmatched(plan.exercises, matches).length) return null;
-  const routine = toRoutine(plan, session, matches);
-  return { session, plan, matches, routine, hash: await fingerprint(routine) };
+  const { plan, routine, hash } = await prepare(session, matches);
+  return routine && hash ? { session, plan, matches, routine, hash } : null;
 }
 
 async function showSend(env: Env, user: User, today: string, eventId: string, notice: string | null): Promise<Response> {
   const [ready, slot] = await Promise.all([readyToSend(env, user, today, eventId), readSlot(env, user.id)]);
   if (!ready) return redirect("/sessions?notice=not_ready");
   const token = await currentToken(env, user.id, "hevy");
-  const [recent, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
+  const [{ recent }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
   const full = notice === "full" && !current;
   return sendPage({
     ...ready, notice, replaces: current?.title ?? null, edited: current !== null && current.hash !== slot?.hevyHash, update: current !== null && slot?.eventId === ready.session.id,
-    surprises: surprises(ready.plan.exercises.map(exercise => ({ exercise, ...matchFor(exercise, ready.matches)! })), recent),
+    surprises: surprisesIn(ready.plan, ready.matches, recent),
     handOver: full ? await listRoutines(token) : null,
   });
 }
@@ -138,8 +158,10 @@ async function send(env: Env, user: User, today: string, form: URLSearchParams):
   if (ready.hash !== form.get("hash")) return back("changed");
   if (form.has("routine") && !form.get("routine")) return back("full");
   try {
-    const outcome = await sendRoutine(env, user.id, await currentToken(env, user.id, "hevy"), ready.session, ready.routine, form.get("routine"));
-    return outcome === "sent" ? redirect("/sessions?notice=sent") : back(outcome);
+    const outcome = await sendRoutine(env, user.id, await currentToken(env, user.id, "hevy"), ready.session, ready.routine, { handOver: form.get("routine") });
+    if (outcome !== "sent") return back(outcome);
+    await syncNow(env, user.id); // Clears whatever auto-sync was waiting for.
+    return redirect("/sessions?notice=sent");
   } catch (error) {
     if (error instanceof AccessEnded) throw error;
     log("send_failed", { error });
@@ -163,14 +185,17 @@ async function saveChoices(env: Env, user: User, form: URLSearchParams): Promise
     else refused = true;
   }
   await saveMatches(env, user.id, matches);
+  if (matches.length) await syncNow(env, user.id);
   return redirect(`/sessions?notice=${refused || !matches.length ? "some" : "saved"}`);
 }
 
-/** Today where the person is, going by the time zone Cloudflare works out for the request. Not stored. */
-function todayFor(request: Request): string {
-  const format = (timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
-  try { return format((request.cf?.timezone as string | undefined) ?? "UTC"); } catch { return format("UTC"); }
+/** The time zone Cloudflare works out for the request. Stored only when auto-sync is turned on or off. */
+function zoneOf(request: Request): string {
+  const zone = request.cf?.timezone;
+  try { if (typeof zone === "string") { dayIn(zone); return zone; } } catch {}
+  return "UTC";
 }
+const todayFor = (request: Request) => dayIn(zoneOf(request));
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   if (Number(request.headers.get("Content-Length") ?? Infinity) > 64 * 1024) throw new Error("form too large");

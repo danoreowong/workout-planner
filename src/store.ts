@@ -106,7 +106,7 @@ export const removeConnection = (env: Env, userId: string, provider: Provider) =
 export const endSession = async (env: Env, session: string) =>
   env.DB.prepare("DELETE FROM sessions WHERE id_hash = ?").bind(await sha256(session)).run();
 
-// Connections, sessions and matches go with the user (ON DELETE CASCADE).
+// Everything else goes with the user (ON DELETE CASCADE).
 export const deleteUser = (env: Env, userId: string) => env.DB.prepare("DELETE FROM users WHERE id = ?").bind(userId).run();
 
 export async function cleanUp(env: Env): Promise<{ sessions: number; users: number }> {
@@ -114,6 +114,7 @@ export async function cleanUp(env: Env): Promise<{ sessions: number; users: numb
   const [sessions, users] = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     env.DB.prepare("DELETE FROM users WHERE last_seen_at < ? RETURNING id").bind(now - INACTIVE_DAYS * DAY),
+    env.DB.prepare("DELETE FROM done WHERE event_date < ?").bind(new Date(now - 30 * DAY).toISOString().slice(0, 10)),
   ]);
   return { sessions: sessions.meta.changes, users: users.results.length };
 }

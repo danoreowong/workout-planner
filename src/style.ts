@@ -55,6 +55,7 @@ select,input{font:inherit;width:100%;padding:.55rem .6rem;border:2px solid var(-
 fieldset details{margin-top:.25rem}
 .split>details{margin-top:0}
 .split>details>summary{padding-top:0}
+.row{display:flex;flex-wrap:wrap;gap:.75rem}
 h3+ul{margin-top:.75rem}
 form+p{margin-top:1rem}
 .routine-notes{color:var(--soft)}

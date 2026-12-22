@@ -1,4 +1,5 @@
 // Runs the built Worker in workerd with a real D1 schema. Hevy and intervals.icu are faked: nothing leaves the machine.
+import { createHmac } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 const ORIGIN = "https://planner.test";
 const configured = {
   HEVY_CLIENT_ID: "hevy-id", HEVY_CLIENT_SECRET: "hevy-secret",
-  INTERVALS_CLIENT_ID: "icu-id", INTERVALS_CLIENT_SECRET: "icu-secret", TOKEN_KEY: "ab".repeat(32),
+  INTERVALS_CLIENT_ID: "icu-id", INTERVALS_CLIENT_SECRET: "icu-secret", INTERVALS_WEBHOOK_SECRET: "hook-secret", TOKEN_KEY: "ab".repeat(32),
 };
 type Call = { method: string; url: string; body: string; auth: string | null };
 let mf: Miniflare, calls: Call[], reply: (call: Call) => Response;
@@ -356,15 +357,17 @@ describe("renewing the Hevy token", () => {
 /** A stand-in for Hevy that keeps routines, so a test can see exactly what was written where. */
 function hevyAccount(events: unknown[], { limit = Infinity, workouts = [] as unknown[] } = {}) {
   type Routine = { id: string; title: string; folder_id: number | null; created_at: string; notes?: string; exercises: Record<string, unknown>[] };
-  const state = { events, routines: [] as Routine[], folders: [] as { id: number; title: string }[], writes: [] as string[], breakNextCreate: false };
+  const state = { events, routines: [] as Routine[], folders: [] as { id: number; title: string }[], writes: [] as string[], workouts, breakNextCreate: false };
   serve(events);
   const base = reply;
   reply = call => {
     const url = new URL(call.url), id = url.pathname.match(/^\/v1\/routines\/(.+)$/)?.[1];
     if (url.pathname.endsWith("/events")) return Response.json(state.events);
     if (url.hostname !== "api.hevyapp.com") return base(call);
-    if (url.pathname === "/v1/workouts") return Response.json({ workouts });
+    if (url.pathname === "/v1/workouts") return Response.json({ workouts: state.workouts });
     if (call.method !== "GET") state.writes.push(`${call.method} ${url.pathname}`);
+    // The live API refuses this, although its docs call the field nullable.
+    if (call.method !== "GET" && call.body.includes('"rep_range":null')) return Response.json({ error: "Expected object, received null" }, { status: 400 });
     if (url.pathname === "/v1/routine_folders") {
       if (call.method === "GET") return Response.json({ page: 1, page_count: 1, routine_folders: state.folders });
       const folder = { id: 40 + state.folders.length, title: JSON.parse(call.body).routine_folder.title }; state.folders.push(folder);
@@ -407,7 +410,7 @@ describe("sending a session to Hevy", () => {
     expect(hevy.routines).toEqual([{
       id: "routine-1", created_at: expect.any(String), title: "Strength A – Tue 5 Jan", folder_id: 40, notes: "~40 min\nSynced from intervals.icu, 5 Jan",
       exercises: [
-        { exercise_template_id: "SQUAT001", superset_id: null, rest_seconds: 120, pinned_notes: [{ content: "stay tight" }], sets: Array(3).fill({ type: "normal", weight_kg: 100, reps: 5, rep_range: null, ...none }) },
+        { exercise_template_id: "SQUAT001", superset_id: null, rest_seconds: 120, pinned_notes: [{ content: "stay tight" }], sets: Array(3).fill({ type: "normal", weight_kg: 100, reps: 5, ...none }) },
         { exercise_template_id: "PULLUP01", superset_id: null, rest_seconds: 120, pinned_notes: [], sets: Array(3).fill({ type: "normal", weight_kg: null, reps: null, rep_range: { start: 8, end: 10 }, ...none }) },
       ],
     }]);
@@ -500,5 +503,169 @@ describe("sending a session to Hevy", () => {
     await b.post("/account/delete");
     expect(await rows("SELECT * FROM slots")).toEqual([]);
     expect(hevy.routines).toHaveLength(1);
+  });
+});
+
+describe("auto-sync", () => {
+  const done = (routine_id: string, start = Date.now()) => ({ id: "w1", routine_id, start_time: new Date(start).toISOString(), exercises: [] });
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) => mf.dispatchFetch(ORIGIN + path, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), headers });
+  const fromHevy = (body: unknown = { type: "workout.created", workoutId: "w1", userId: "hevy-user-1" }, secret = "hevy-secret") =>
+    post("/webhooks/hevy", body, { "Hevy-Signature": `sha256=${createHmac("sha256", secret).update(JSON.stringify(body)).digest("hex")}` });
+  const fromIntervals = (more = {}, secret = "hook-secret") => post("/webhooks/intervals", { secret, events: [{ athlete_id: "2049151", type: "CALENDAR_UPDATED", events: [{ id: 1, type: "WeightTraining" }], deleted_events: [], ...more }] });
+  const state = async () => (await rows("SELECT auto, due_at, busy_until, attempts, held, synced_at, synced_day FROM sync"))[0];
+  const tick = async () => { await (await mf.getWorker()).scheduled({ cron: "*/5 * * * *" }); };
+  // Webhooks answer first and work after, so wait for that work to finish.
+  async function settled() { for (let i = 0; i < 200; i++) { const s = await state(); if (!s || (s.due_at === null && s.busy_until === null)) return s; await new Promise(r => setTimeout(r, 10)); } throw new Error("still due"); }
+  async function auto(events: unknown[] = [tuesday(), friday]) {
+    const hevy = hevyAccount(events), b = await matched();
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    await b.post("/auto-sync", ORIGIN, { on: "1" });
+    hevy.writes = []; calls = [];
+    return { hevy, b };
+  }
+
+  it("is off until the person turns it on, which needs a first session sent by hand", async () => {
+    const hevy = hevyAccount([tuesday(), friday]), b = await matched();
+    expect((await b.send("/sessions")).text).not.toContain("Auto-sync</h2>");
+    expect((await b.post("/auto-sync", ORIGIN, { on: "1" })).location).toBe("/sessions?notice=send_first");
+    expect(await rows("SELECT * FROM sync")).toEqual([]);
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    expect((await b.send("/sessions")).text).toContain("Turn on auto-sync");
+    hevy.events = [tuesday("- Squat 105 kg 3×5"), friday]; hevy.writes = [];
+    await fromIntervals(); await tick();
+    expect(hevy.writes).toEqual([]);
+    await b.post("/auto-sync", ORIGIN, { on: "1" });
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+    const page = (await b.send("/sessions")).text;
+    expect(page).toContain("Sync now"); expect(page).toContain("Last synced"); expect(page).toContain("just now");
+    await b.post("/auto-sync", ORIGIN, { on: "0" }); hevy.writes = [];
+    hevy.events = [tuesday(), friday]; await fromIntervals(); await tick(); await b.post("/sync");
+    expect(hevy.writes).toEqual([]);
+  });
+  it("isn't offered until the webhook secret is set", async () => {
+    await mf.dispose(); const { INTERVALS_WEBHOOK_SECRET: _, ...rest } = configured; await start(rest);
+    hevyAccount([tuesday()]); const b = await matched();
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    expect((await b.send("/sessions")).text).not.toContain("Turn on auto-sync");
+    expect((await fromIntervals({}, "")).status).toBe(401);
+  });
+  it("updates the routine when the calendar changes, and writes nothing when the session is the same", async () => {
+    const { hevy } = await auto();
+    expect((await fromIntervals()).status).toBe(200); await settled();
+    expect(hevy.writes).toEqual([]);
+    hevy.events = [tuesday("- Squat 102.5 kg 3×5"), friday];
+    await fromIntervals(); await settled();
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+    expect(hevy.routines[0].exercises).toMatchObject([{ sets: [{ weight_kg: 102.5 }, {}, {}] }]);
+  });
+  it("moves on to the next session once the first is logged, and marks it done", async () => {
+    const { hevy, b } = await auto();
+    hevy.workouts = [done("routine-1")];
+    expect((await fromHevy()).status).toBe(200); await settled();
+    expect(hevy.routines).toHaveLength(1); expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
+    expect((await b.send("/sessions")).text).toContain("Done");
+    // The same workout doesn't count for the session that replaced it.
+    await fromHevy(); await settled(); await b.post("/sync");
+    expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
+    expect(await rows("SELECT event_id FROM done")).toEqual([{ event_id: "1" }]);
+  });
+  it("ignores workouts from other routines or from before the session was sent", async () => {
+    const { hevy } = await auto();
+    hevy.workouts = [done("another"), done("routine-1", Date.now() - 86_400_000)];
+    await fromHevy(); await settled();
+    expect(hevy.writes).toEqual([]); expect(await rows("SELECT * FROM done")).toEqual([]);
+  });
+  it("starts a new day by itself, once", async () => {
+    const { hevy } = await auto();
+    hevy.events = [friday]; // Tuesday is over and wasn't done.
+    await tick(); expect(hevy.writes).toEqual([]);
+    await (await mf.getD1Database("DB")).prepare("UPDATE sync SET synced_day = '2020-01-01'").run();
+    await tick();
+    expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
+    calls = []; await tick(); expect(calls).toEqual([]);
+  });
+  it("waits for the person when a line can't be read, a match is missing or a number looks wrong", async () => {
+    const { hevy, b } = await auto();
+    const held = async (description: string) => { hevy.events = [tuesday(description), friday]; await fromIntervals(); return (await settled()).held; };
+    expect(await held("- Squat 100 kh 3×5")).toBe("problem");
+    expect(await held("Easy session, your choice")).toBe("problem");
+    expect(await held("- Zercher carry 3×8")).toBe("match");
+    hevy.workouts = [{ id: "w0", routine_id: null, start_time: "2026-12-01T09:00:00Z", exercises: [
+      { exercise_template_id: "SQUAT001", sets: [{ type: "warmup", weight_kg: 60, reps: 10 }] }, // an easy day, so the check uses the time before
+      { exercise_template_id: "SQUAT001", sets: [{ type: "normal", weight_kg: 100, reps: 5 }] },
+    ] }];
+    expect(await held("- Squat 160 kg 3×5")).toBe("surprise");
+    expect(hevy.writes).toEqual([]);
+    const page = (await b.send("/sessions?notice=synced")).text;
+    expect(page.indexOf("On, but waiting for you.")).toBeLessThan(page.indexOf("Strength A")); expect(page).not.toContain("Synced.");
+    // Sending it by hand after seeing the warning settles it.
+    await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
+    expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+  });
+  it("carries on by itself once a missing match is chosen", async () => {
+    const { hevy, b } = await auto();
+    hevy.events = [tuesday("- Front loaded thing 60 kg 3×8"), friday]; await fromIntervals();
+    expect((await settled()).held).toBe("match");
+    await b.post("/matches", ORIGIN, { name: ["Front loaded thing"], kind: ["weight"], pick: ["SQUAT001"], other: [""] });
+    expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+  });
+  it("leaves the routine alone if it was edited or deleted in Hevy, and never makes a new one", async () => {
+    const { hevy } = await auto();
+    const mine = hevy.routines[0]; (mine.exercises[0] as any).rest_seconds = 300;
+    hevy.events = [tuesday("- Squat 102.5 kg 3×5"), friday]; await fromIntervals();
+    expect((await settled()).held).toBe("edited");
+    hevy.routines = []; await fromIntervals();
+    expect((await settled()).held).toBe("deleted");
+    expect(hevy.writes).toEqual([]);
+  });
+  it("refuses messages that aren't from Hevy or intervals.icu, and copes with odd ones", async () => {
+    const { hevy } = await auto(); hevy.events = [tuesday("- Squat 102.5 kg 3×5")];
+    expect((await fromHevy(undefined, "wrong")).status).toBe(401);
+    expect((await post("/webhooks/hevy", { type: "workout.created", userId: "hevy-user-1" })).status).toBe(401);
+    expect((await fromIntervals({}, "wrong")).status).toBe(401);
+    expect((await post("/webhooks/intervals", "not json")).status).toBe(401);
+    expect((await mf.dispatchFetch(`${ORIGIN}/webhooks/hevy`)).status).toBe(405);
+    expect((await fromHevy({ type: "workout.created", workoutId: "w", userId: "stranger" } as any)).status).toBe(200);
+    expect((await fromIntervals({ athlete_id: "999" })).status).toBe(200);
+    expect((await fromIntervals({ type: "ACTIVITY_UPLOADED" })).status).toBe(200);
+    expect((await fromIntervals({ events: [{ id: 9, type: "Ride" }] })).status).toBe(200);
+    expect((await state()).due_at).toBeNull(); expect(calls).toEqual([]);
+  });
+  it("tries again later when a service is down, then says so", async () => {
+    const { hevy, b } = await auto(); hevy.events = [tuesday("- Squat 102.5 kg 3×5")];
+    const db = await mf.getD1Database("DB"), working = reply;
+    reply = call => call.url.includes("/events") ? new Response(null, { status: 503 }) : working(call);
+    await b.post("/sync");
+    let s = await state();
+    expect(s).toMatchObject({ attempts: 1, busy_until: null, held: null }); expect(s.due_at).toBeGreaterThan(Date.now() + 4 * 60_000);
+    expect((await b.send("/")).status).toBe(200);
+    calls = []; await tick(); expect(calls).toEqual([]); // Not yet.
+    await db.prepare("UPDATE sync SET due_at = 1, attempts = 7").run(); await tick();
+    expect(await state()).toMatchObject({ due_at: null, attempts: 0, held: "failed" });
+    reply = working; await b.post("/sync");
+    expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+  });
+  it("only syncs once when several messages arrive together", async () => {
+    const { hevy } = await auto(); hevy.events = [tuesday("- Squat 102.5 kg 3×5"), friday];
+    await Promise.all([fromIntervals(), fromIntervals(), fromIntervals(), tick()]);
+    for (let i = 0; i < 5 && (await state()).due_at !== null; i++) await tick();
+    await settled();
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+  });
+  it("stays within the free plan's request limit and keeps nothing after disconnecting", async () => {
+    const { hevy, b } = await auto(); hevy.workouts = [done("routine-1")];
+    await fromHevy(); await settled();
+    expect(calls.length).toBeLessThanOrEqual(12);
+    await b.post("/disconnect/intervals");
+    expect((await state()).auto).toBe(0);
+    await b.post("/account/delete");
+    expect(await rows("SELECT user_id FROM sync UNION ALL SELECT user_id FROM done")).toEqual([]);
+  });
+  it("forgets finished sessions after 30 days", async () => {
+    const { hevy } = await auto(); hevy.workouts = [done("routine-1")]; await fromHevy(); await settled();
+    const db = await mf.getD1Database("DB");
+    await (await mf.getWorker()).scheduled({ cron: "17 3 * * *" }); expect(await rows("SELECT * FROM done")).toHaveLength(1);
+    await db.prepare("UPDATE done SET event_date = '2026-01-01'").run();
+    await (await mf.getWorker()).scheduled({ cron: "17 3 * * *" }); expect(await rows("SELECT * FROM done")).toEqual([]);
   });
 });

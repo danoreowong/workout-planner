@@ -14,7 +14,7 @@ An independent companion app, not made or endorsed by Hevy or intervals.icu. Bei
 - [x] Read planned sessions from the calendar
 - [x] Match exercise names to Hevy's
 - [x] Preview, approve and send to an "Up next" routine
-- [ ] Refill when a session is logged, missed or changed
+- [x] Auto-sync: refill when a session is logged, missed or changed
 
 ## How it's built
 
@@ -25,6 +25,9 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/index.ts` | Routes, cookies, security headers, daily clean-up |
 | `src/providers.ts` | Hevy and intervals.icu OAuth |
 | `src/send.ts` | Writes a session to Hevy, and only to the one routine it may change |
+| `src/session.ts` | Reads and matches one planned session, for the pages and for auto-sync |
+| `src/sync.ts` | Auto-sync: who is due, which session is next, and when to wait for the person |
+| `src/webhooks.ts` | Checks messages from Hevy and intervals.icu and marks who is due |
 | `src/store.ts` | Accounts, sessions, connections, matches and Hevy token renewal in D1 |
 | `src/plan.ts` | Reads the text of a planned session into exercises and sets |
 | `src/sources.ts` | Reads the calendar, Hevy's exercises and recent workouts |
@@ -58,7 +61,10 @@ To sign in for real, put your own OAuth app details in `.dev.vars`.
 | --- | --- |
 | `HEVY_CLIENT_ID`, `HEVY_CLIENT_SECRET` | From [developers.hevy.com/apps](https://developers.hevy.com/apps) |
 | `INTERVALS_CLIENT_ID`, `INTERVALS_CLIENT_SECRET` | From intervals.icu, once approved |
+| `INTERVALS_WEBHOOK_SECRET` | The webhook secret on your intervals.icu app page. Auto-sync isn't offered until it's set |
 | `TOKEN_KEY` | 64 random hex characters, e.g. `openssl rand -hex 32`. Changing it breaks existing connections, so people would have to reconnect |
+
+4. For auto-sync, set the webhook addresses to `/webhooks/hevy` in your Hevy app and `/webhooks/intervals` in your intervals.icu app, with the `CALENDAR_UPDATED` event.
 
 Running your own copy? Change `APP_ORIGIN`, `CONTACT_EMAIL` and the `database_id` in `wrangler.jsonc`.
 

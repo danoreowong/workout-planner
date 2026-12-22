@@ -13,8 +13,8 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "workout-planner", "database_id": "d3313d79-cd3c-4d9b-a994-da9a5c93d3ab" }
   ],
-  // Daily clean-up. Cron runs in UTC.
-  "triggers": { "crons": ["17 3 * * *"] },
+  // A daily clean-up, and auto-sync's check for new days and anything still due. Cron runs in UTC.
+  "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
   // Request URLs are not logged: OAuth callbacks carry one-time codes in the query string.
   // Traces record URLs too, so they stay off for the same reason.
   "observability": {

@@ -2,6 +2,7 @@ import { matchFor, unmatched, type Matches } from "./match";
 import type { Plan, PlannedSet } from "./plan";
 
 // The body Hevy takes to create or update a routine: https://developers.hevy.com/docs
+// rep_range is left out when there is none: the docs call it nullable, but updates with null are refused (seen on the live API, October 2026).
 export type HevyRoutine = {
   title: string;
   notes: string;
@@ -14,7 +15,7 @@ export type HevyRoutine = {
       type: PlannedSet["type"];
       weight_kg: number | null;
       reps: number | null;
-      rep_range: { start: number; end: number } | null;
+      rep_range?: { start: number; end: number };
       duration_seconds: number | null;
       distance_meters: null;
       custom_metric: null;
@@ -42,7 +43,7 @@ export function toRoutine(plan: Plan, session: Session, matches: Matches): HevyR
       rest_seconds: exercise.restSeconds ?? DEFAULT_REST,
       pinned_notes: exercise.notes ? [{ content: exercise.notes }] : [],
       sets: exercise.sets.map(set => ({
-        type: set.type, weight_kg: set.weightKg, reps: set.reps, rep_range: set.repRange, duration_seconds: set.seconds, distance_meters: null, custom_metric: null,
+        type: set.type, weight_kg: set.weightKg, reps: set.reps, ...(set.repRange && { rep_range: set.repRange }), duration_seconds: set.seconds, distance_meters: null, custom_metric: null,
       })),
     })),
   };

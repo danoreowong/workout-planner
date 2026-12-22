@@ -8,6 +8,7 @@ Public, multi-user Cloudflare Worker that turns planned gym sessions from interv
 - Credentials live in Cloudflare secrets. Never log tokens, OAuth codes or query strings; request logging and traces are off for that reason.
 - Tokens are stored encrypted, bound to one user and field. Hevy refresh tokens work once: save the new one before using the new access token, and never refresh the same one twice at once.
 - Only ever change Hevy routines the app created or the user handed over, and only after approval or with auto-sync on. Hevy has no delete for routines.
+- Webhooks only mark someone as due. Never trust or store what a message says: read it again from the service.
 - intervals.icu access is CALENDAR:READ. Never write to it.
 - Hevy developer terms: no combining data across users, no AI training, delete data as soon as a user disconnects. Ask only for scopes in use.
 - If what the app stores changes, update the privacy notice in `src/pages.ts` in the same change.

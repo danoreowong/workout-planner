@@ -5,6 +5,7 @@ import type { Plan, PlannedExercise, PlannedSet } from "./plan";
 import { isReady, type Provider } from "./providers";
 import { day, type HevyRoutine, type Session } from "./routine";
 import type { HevyCopy, Surprise } from "./send";
+import type { Held, SyncState } from "./sync";
 import type { User } from "./store";
 
 const REPO = "https://github.com/danoreowong/workout-planner";
@@ -138,30 +139,66 @@ export function accessEndedPage(provider: Provider): Response {
 }
 
 export type SessionsView = {
-  sessions: { session: Session & { id: string }; plan: Plan; state: "waiting" | "ready" | "sent" | "changed" }[];
+  sessions: { session: Session & { id: string }; plan: Plan; state: "waiting" | "ready" | "sent" | "changed" | "done" }[];
   matches: Matches;
   toMatch: { name: string; kind: Kind; suggestion: Suggestion }[];
   templates: Template[];
   notice: string | null;
+  sync: SyncState | null;
 };
 const SESSION_NOTICES: Record<string, string> = {
   saved: "Matches saved.",
   some: "Some matches weren't saved. Pick an exercise from Hevy's list that can hold the weight or time you planned.",
   forgotten: "Match removed.",
+  auto_on: "Auto-sync is on.",
+  auto_off: "Auto-sync is off. Sessions only go to Hevy when you send them.",
+  synced: "Synced.",
+  retry: "Hevy or intervals.icu didn't answer. Auto-sync will try again in a few minutes.",
+  send_first: "Send a session to Hevy first, then you can turn on auto-sync.",
   sent: "Sent to Hevy. It's in your routines, named after the session and its date.",
   not_ready: "That session can't be sent as it is. It may have moved, or an exercise may need a match.",
 };
 
 export function sessionsPage(view: SessionsView): Response {
-  const { sessions, matches, toMatch, templates, notice } = view;
+  const { sessions, matches, toMatch, templates, sync } = view;
+  // Whatever auto-sync is waiting for comes first, and isn't contradicted by a "Synced".
+  const held = sync?.auto && sync.held, notice = view.notice === "synced" && sync?.due ? "retry" : view.notice === "synced" && held ? null : view.notice;
   const message = notice && Object.hasOwn(SESSION_NOTICES, notice) ? `<p class="notice" role="status">${SESSION_NOTICES[notice]}</p>` : "";
   const saved = [...matches.values()];
   return page("Your next gym sessions – Workout Planner", `${message}<h1>Your next gym sessions</h1>
+${sync && held ? syncSection(sync) : ""}
 ${toMatch.length ? matchForm(toMatch, templates) : ""}
 ${sessions.length ? sessions.map(item => sessionSection(item, matches)).join("\n")
     : `<p>There are no gym sessions on your intervals.icu calendar for the next two weeks. Add one with the type Weight Training, with each exercise on its own line, such as “- Squat 60 kg 3×5”.</p>`}
+${sync && !held ? syncSection(sync) : ""}
 ${saved.length ? `<section class="split"><h2>Saved matches</h2><details><summary>Show ${saved.length === 1 ? "1 match" : `${saved.length} matches`}</summary><ul class="saved">${saved.map(savedMatch).join("")}</ul></details></section>` : ""}
 <p><a href="/">Back to your connections</a></p>`);
+}
+
+const HELD: Record<Held, string> = {
+  match: "Your next session has an exercise that needs a match. Choose it below.",
+  problem: "Your next session has a line that couldn't be read. Fix it in intervals.icu, or send it as it is.",
+  surprise: "Your next session has a number far from your last workout. Review it before it goes to Hevy.",
+  edited: "You've changed the routine in Hevy, so auto-sync has left it alone until your next session.",
+  deleted: "The routine is no longer in Hevy. Send a session to make a new one.",
+  access: "One of your connections has ended. Go to your connections to connect it again.",
+  failed: "Hevy or intervals.icu kept failing, so auto-sync stopped trying. Sync now to try again.",
+};
+
+function syncSection({ auto, syncedAt, held, due }: SyncState): string {
+  const form = (action: string, label: string, on?: string, kind = "quiet") => `<form method="post" action="${action}">${on === undefined ? "" : `<input type="hidden" name="on" value="${on}">`}<button class="${kind}">${label}</button></form>`;
+  if (!auto) return `<section class="split"><h2>Auto-sync</h2><div>
+<p>Turn this on and your next gym session goes to Hevy by itself: when you change your calendar, log a workout, or a new day starts. It waits for you if a line can't be read or a number looks wrong.</p>
+${form("/auto-sync", "Turn on auto-sync", "1", "")}</div></section>`;
+  const last = syncedAt === null ? "" : ` Last synced <time datetime="${new Date(syncedAt).toISOString()}">${ago(syncedAt)}</time>.`;
+  return `<section class="split"><h2>Auto-sync</h2><div>
+<p><strong>${held ? "On, but waiting for you." : "On."}</strong>${held ? ` ${HELD[held]}` : ""}${last}${due && !held ? " A sync is waiting to run." : ""}</p>
+<div class="row">${form("/sync", "Sync now", undefined, "")}${form("/auto-sync", "Turn off", "0")}</div></div></section>`;
+}
+
+function ago(at: number): string {
+  const minutes = Math.round((Date.now() - at) / 60_000), hours = Math.round(minutes / 60);
+  return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : hours < 24 ? `${hours} ${hours === 1 ? "hour" : "hours"} ago` : `${Math.round(hours / 24)} days ago`;
 }
 
 const KIND_HINT: Record<Kind, string> = { weight: "with weight", reps: "no weight", time: "timed", weight_time: "timed, with weight" };
@@ -188,12 +225,12 @@ const savedMatch = ({ key, kind, title }: Match) => `<li><span><b>${escape(title
 
 function sessionSection({ session, plan, state }: SessionsView["sessions"][number], matches: Matches): string {
   const waiting = plan.exercises.filter(exercise => !matchFor(exercise, matches)).length, problems = plan.problems.length;
-  const status = [
+  const status = state === "done" ? "" : [
     waiting && `${waiting} ${waiting === 1 ? "exercise needs" : "exercises need"} a match`,
     problems && `${problems} ${problems === 1 ? "line" : "lines"} couldn't be read`,
   ].filter(Boolean).join(", ") || (plan.exercises.length ? "" : "No exercises found");
-  const inHevy = { waiting: "", ready: "Not in Hevy yet", sent: "In Hevy, ready to start", changed: "Changed since you sent it" }[state];
-  const action = { waiting: "", ready: "Review and send", sent: "", changed: "Review the change" }[state];
+  const inHevy = { waiting: "", ready: "Not in Hevy yet", sent: "In Hevy, ready to start", changed: "Changed since you sent it", done: "Done" }[state];
+  const action = { waiting: "", ready: "Review and send", sent: "", changed: "Review the change", done: "" }[state];
   return `<section class="split session"><h2>${day(session.date, true)}</h2><div>
 <h3>${escape(session.name || "Gym session")}</h3>
 <p>${[inHevy, status].filter(Boolean).join(". ")}</p>
@@ -267,12 +304,14 @@ export function privacyPage(env: Env): Response {
   const rows = [
     ["Hevy user ID and unit preference (kg or lb)", "Hevy", "To identify your account and show weights in your units"],
     ["Hevy access and refresh tokens", "Hevy", "To create and update routines for you"],
-    ["intervals.icu athlete ID and access token", "intervals.icu", "To read your planned gym sessions and get notified when they change"],
+    ["intervals.icu athlete ID and access token", "intervals.icu", "To read your planned gym sessions and to be told when they change"],
     ["Planned gym sessions for the next 14 days: name, date, duration, description", "intervals.icu", "To fill your “Up next” routines. The app stores each session's ID and date and a fingerprint (hash) of its description, not the text"],
     ["Workouts you have logged, and Hevy's exercise list", "Hevy", "To match exercise names in your plan, and to see when a planned session has been done. Workout history is read, not stored"],
     ["Exercise matches you confirm", "You", "So you only confirm each name once"],
     ["ID of the routine the app fills, and a fingerprint (hash) of what it last wrote there", "Hevy", "To update the right routine, never touch any others, and notice if you've changed it"],
-    ["Sync settings, such as auto-sync, number of sessions and time zone", "You", "To sync the way you chose"],
+    ["ID and date of each planned session you've done", "Hevy and intervals.icu", "To move on to your next session. Deleted 30 days after the session"],
+    ["Whether auto-sync is on, when it last ran and whether it's waiting for you", "You", "To sync the way you chose"],
+    ["Your time zone, estimated from your internet connection when you turn auto-sync on or off", "Cloudflare", "To know when your day starts"],
   ];
   return page("Privacy notice – Workout Planner", `<article>
 <h1>Privacy notice</h1>
