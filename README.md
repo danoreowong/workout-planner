@@ -25,7 +25,8 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/providers.ts` | Hevy and intervals.icu OAuth |
 | `src/store.ts` | Accounts, sessions and connections in D1 |
 | `src/crypto.ts` | Token encryption (AES-256-GCM) |
-| `src/pages.ts`, `src/style.ts`, `src/logo.ts` | The pages |
+| `src/pages.ts`, `src/style.ts`, `src/logo.ts`, `src/font.ts` | The pages |
+| `src/assets.ts` | Serves the styles, logo and font at addresses that change with their content |
 | `migrations/` | Database schema |
 
 ## Run it locally
@@ -58,3 +59,5 @@ Running your own copy? Change `APP_ORIGIN`, `CONTACT_EMAIL` and the `database_id
 ## Licence
 
 MIT
+
+The typeface, Familjen Grotesk, is under the SIL Open Font License: see `licenses/familjen-grotesk.txt`.

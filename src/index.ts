@@ -1,9 +1,8 @@
+import { asset } from "./assets";
 import { randomToken, sameSecret } from "./crypto";
 import { authorizeUrl, exchangeCode, isReady, revokeIntervals, type Provider } from "./providers";
 import { accessToken, cleanUp, deleteUser, endSession, removeConnection, saveConnection, SESSION_DAYS, signIn, userForSession, type User } from "./store";
 import { homePage, messagePage, privacyPage, type Notice } from "./pages";
-import { LOGO } from "./logo";
-import { CSS } from "./style";
 
 const SESSION = "__Host-session";
 const stateCookie = (provider: Provider) => `__Host-oauth-${provider}`;
@@ -31,8 +30,8 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") return homePage(env, await user(), searchParams.get("notice"));
     if (pathname === "/privacy") return privacyPage(env);
-    if (pathname === "/style.css") return new Response(CSS, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=300" } });
-    if (pathname === "/logo.svg") return new Response(LOGO, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" } });
+    const file = asset(new URL(request.url));
+    if (file) return file;
     const auth = pathname.match(/^\/auth\/(hevy|intervals)(\/callback)?$/);
     if (auth) {
       const provider = auth[1] as Provider;
@@ -124,7 +123,7 @@ function log(event: string, details: { error?: unknown; [key: string]: unknown }
 
 function secure(response: Response): Response {
   const headers = new Headers(response.headers);
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   headers.set("Strict-Transport-Security", "max-age=31536000");
   headers.set("X-Content-Type-Options", "nosniff");
   // Not no-referrer: that makes browsers send "Origin: null" on our own forms.

@@ -195,11 +195,21 @@ describe("clean-up and page safety", () => {
     expect(await rows("SELECT hevy_user_id FROM users")).toEqual([{ hevy_user_id: "hevy-user-1" }]);
     expect(await rows("SELECT * FROM sessions")).toHaveLength(1);
   });
+  it("gives styles, logo and font an address that changes with their content, so pages never use an old copy", async () => {
+    const b = new Browser(), home = await b.send("/");
+    const paths = [...home.text.matchAll(/(?:href|src)="(\/(?:style\.css|logo\.svg|font\.woff2)\?v=\w+)"/g)].map(m => m[1]);
+    expect(new Set(paths).size).toBe(3);
+    for (const path of paths) expect((await b.send(path)).headers.get("Cache-Control")).toContain("immutable");
+    const css = await b.send(paths.find(p => p.startsWith("/style"))!);
+    expect(css.text).toContain(paths.find(p => p.startsWith("/font"))!);
+    expect((await b.send("/style.css?v=old")).headers.get("Cache-Control")).toBe("no-cache");
+    expect(home.headers.get("Content-Security-Policy")).toContain("font-src 'self'");
+  });
   it("serves the logo and uses it as the icon", async () => {
     const b = new Browser(), logo = await b.send("/logo.svg");
     expect(logo.headers.get("Content-Type")).toBe("image/svg+xml");
     expect(logo.text).toMatch(/^<svg /);
-    expect((await b.send("/")).text).toContain('<link rel="icon" type="image/svg+xml" href="/logo.svg">');
+    expect((await b.send("/")).text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg\?v=\w+">/);
   });
   it("ignores unknown notices and sets security headers", async () => {
     const r = await new Browser().send("/?notice=%3Cscript%3E");
