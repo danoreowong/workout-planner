@@ -90,7 +90,8 @@ async function syncOnce(env: Env, userId: string, today: string): Promise<Held |
   const edited = current.hash !== slot.hevyHash;
   const held = !routine ? plan.exercises.length ? "match" : "problem" : plan.problems.length ? "problem" : surprisesIn(plan, matches, recent).length ? "surprise" : null;
   if (held || !routine) {
-    if (!edited && slot.sentHash) await markOutOfDate(env, userId, token, current, sessionTitle(next));
+    // Hevy offers to update the routine after a workout, so once the session is done, a change isn't one to protect.
+    if ((!edited || done.has(slot.eventId ?? "")) && slot.sentHash) await markOutOfDate(env, userId, token, current, sessionTitle(next));
     return held;
   }
   if (edited && slot.eventId === next.id) return "edited";
