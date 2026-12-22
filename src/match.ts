@@ -69,11 +69,43 @@ function words(text: string): Words {
 }
 
 export type Suggestion = { options: Template[]; sure: boolean };
+/** True for one slip (a wrong, missing, extra or swapped letter), or two in a long word. */
+function nearly(a: string, b: string): boolean {
+  const allowed = a.length >= 8 ? 2 : a.length >= 4 ? 1 : 0;
+  if (!allowed || Math.abs(a.length - b.length) > allowed) return false;
+  let before: number[] = [], last = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(last[j] + 1, row[j - 1] + 1, last[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], before[j - 2] + 1);
+    }
+    before = last; last = row;
+  }
+  return last[b.length] <= allowed;
+}
+
+/** Swaps misspelt words for the word in Hevy's list they most likely mean. A corrected name is never treated as sure. */
+function correct(wanted: Words, vocabulary: ReadonlySet<string>): boolean {
+  let corrected = false;
+  for (const word of [...wanted.base]) {
+    if (vocabulary.has(word)) continue;
+    const meant = [...vocabulary].find(other => nearly(word, other));
+    if (!meant) continue;
+    wanted.base.delete(word);
+    (EQUIPMENT.has(meant) ? wanted.equipment : wanted.base).add(meant);
+    corrected = true;
+  }
+  return corrected;
+}
+
 /** Best first, and `sure` when the top one says the same thing as the name, give or take a word. `used` holds the exercises in the person's own recent workouts, which are the likeliest meaning. */
 export function suggest(names: { name: string; kind: Kind }[], templates: Template[], used: ReadonlySet<string>, limit = 6): Suggestion[] {
   const known = templates.map(template => ({ template, ...words(template.title) }));
+  const vocabulary = new Set([...EQUIPMENT, ...known.flatMap(({ base }) => [...base])]);
   return names.map(({ name, kind }) => {
-    const wanted = words(name), found: { template: Template; score: number; covered: boolean }[] = [];
+    const wanted = words(name), corrected = correct(wanted, vocabulary);
+    const found: { template: Template; score: number; covered: boolean }[] = [];
     for (const { template, base, equipment } of known) {
       if (!canHold(template, kind)) continue;
       // A weight on an assisted exercise is help, not load.
@@ -89,7 +121,7 @@ export function suggest(names: { name: string; kind: Kind }[], templates: Templa
       } else score += kind === "weight" ? 0.055 : 0.07;
       if (kind === "reps" && template.type === "bodyweight_weighted") score -= 0.1;
       if (used.has(template.id)) score += 0.25;
-      found.push({ template, score, covered: shared === wanted.base.size && base.size - shared <= 1 &&
+      found.push({ template, score, covered: !corrected && shared === wanted.base.size && base.size - shared <= 1 &&
         base.has("single") === wanted.base.has("single") && [...wanted.equipment].every(word => equipment.has(word)) });
     }
     found.sort((a, b) => b.score - a.score || a.template.title.localeCompare(b.template.title));

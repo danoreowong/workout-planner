@@ -32,9 +32,12 @@ describe("reading an exercise line", () => {
     ["Pull-up bw 2×5", "Pull-up", "-x5 -x5", ""],
     ["Pull-up bw+10 kg 2×5", "Pull-up", "10x5 10x5", ""],
     ["Pull-up 2×AMRAP", "Pull-up", "-x? -x?", "AMRAP"],
+    ["Box jump 60 cm 3×5", "Box jump 60 cm", "-x5 -x5 -x5", ""],
+    ["90/90 switch 2×10", "90/90 switch", "-x10 -x10", ""],
     ["Plank 3×45s", "Plank", "-x45s -x45s -x45s", ""],
     ["Plank 2×1 min", "Plank", "-x60s -x60s", ""],
     ["Bench 135 lb 1x5 wu 45x10", "Bench", "w20.412x10 61.235x5", ""],
+    ["Squat 1×5 @ 5 RM", "Squat", "-x5", "@ 5 RM"],
     ["Squat 3×5 @ 80%", "Squat", "-x5 -x5 -x5", "@ 80%"],
     // Numbers in a cue are not sets or weights.
     ["Squat 100 kg 2×3, last time 3×3", "Squat", "100x3 100x3", "last time 3×3"],
@@ -53,7 +56,8 @@ describe("lines it won't guess", () => {
     ["Assisted pull-up -20 kg 3×8", "one weight"], ["Squat 20 kg per side 3×5", "per side"], ["Squat 3×5 @ 20 kg/side", "per side"],
     ["Squat 3×5, add 2.5 kg next time", "next to the sets"], ["Squat 1×5, 112.5 kg 2×3", "Only some"], ["Squat 3×5 60 kg 3×3 80 kg", "Only some"],
     ["Squat 100 kg 3×5 @ 90 kg", "two weights"], ["Farmer carry 24 kg 3×20m", "metres or minutes"], ["Squat 3×5 wu bar×10", "warm-ups"],
-    ["Squat 1000 kg 3×5", "too heavy"], ["Squat 5/3/1", "no sets"], ["Foam roll 5 min", "no sets"], ["3×5", "no exercise name"],
+    ["Squat 1000 kg 3×5", "too heavy"], ["Squat 5/3/1", "no sets"], ["Foam roll 5 min", "no sets"],
+    ["Squat 100 kh 3×5", "“100 kh” isn't a weight"], ["Squat 3×5 @ 100 kh", "“100 kh” isn't a weight"], ["Squat 3×5 100k", "“100k” isn't a weight"], ["Squat 100 k 3×5", "“100 k” isn't a weight"], ["Squat 100.5.5 kg 3×5", "isn't a weight"], ["Squat 100 kg 3xx5", "no sets"], ["Squat 100 kg 33×5", "33 sets"], ["3×5", "no exercise name"],
   ])("%s", (line, reason) => {
     const plan = readPlan(`- ${line}`);
     expect(plan.exercises).toEqual([]);
@@ -77,6 +81,12 @@ describe("reading a session", () => {
     expect(plan.exercises.map(e => [e.name, e.superset])).toEqual([["Squat", "A"], ["Pulldown", "A"], ["Face pulls", null]]);
     expect(plan.notes).toEqual(["Easy week: volume down.", "Mobility", "Next week, 115 kg 3×3."]);
     expect(plan.problems).toEqual([]);
+  });
+  it("points out an exercise with a forgotten bullet, but not a sentence about sets", () => {
+    const plan = readPlan("- Squat 60 kg 3×5\nRow 40 kg 3×8\nNext week, 115 kg 3×3.\nLast time I managed 3×5 which felt fine");
+    expect(plan.exercises.map(e => e.name)).toEqual(["Squat"]);
+    expect(plan.problems).toEqual([{ line: "Row 40 kg 3×8", reason: expect.stringContaining("no bullet") }]);
+    expect(plan.notes).toHaveLength(3);
   });
   it("reads • bullets, numbered lists, plain lines and Windows line endings", () => {
     for (const text of ["• Squat 60 kg 3×5\r\n• Row 40 kg 3×8", "1. Squat 60 kg 3×5\n2. Row 40 kg 3×8", "Squat 60 kg 3×5\nRow 40 kg 3×8"]) {

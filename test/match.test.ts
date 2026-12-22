@@ -33,6 +33,10 @@ describe("suggesting Hevy exercises", () => {
     expect(first("Bulgarian split squat")[0]).toBe("Bulgarian Split Squat (Barbell)");
     expect(first("Bulgarian split squat", "weight", ["Bulgarian Split Squat (Dumbbell)"])[0]).toBe("Bulgarian Split Squat (Dumbbell)");
   });
+  it.each([
+    ["Sqaut", "Squat (Barbell)"], ["Deadlfit", "Deadlift (Barbell)"], ["Pulldwn", "Lat Pulldown (Cable)"], ["Romainian deadlift", "Romanian Deadlift (Barbell)"],
+    ["Bulgrian split squat", "Bulgarian Split Squat (Barbell)"], ["Overhed press", "Overhead Press (Barbell)"], ["Dumbell bench press", "Bench Press (Dumbbell)"],
+  ])("offers the right exercise for the typo %s, without choosing it", (name, title) => expect(first(name)).toEqual([title, false]));
   it("isn't sure about a different exercise", () => {
     for (const name of ["Cossack squat", "Walking lunge", "KB squat"]) expect(first(name)[1], name).toBe(false);
     expect(first("Glute bridge", "reps")).toEqual(["Single Leg Glute Bridge", false]);
