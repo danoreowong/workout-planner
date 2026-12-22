@@ -1,11 +1,13 @@
 import { asset } from "./assets";
-import { assistantPage } from "./pages";
+import { EXAMPLE } from "./guide";
+import { assistantPage, settingsPage, tryPage, trySentPage } from "./pages";
 import { randomToken, sameSecret } from "./crypto";
 import { canHold, KINDS, nameKey, suggest, unmatched, type Kind, type Match } from "./match";
 import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
-import { listRoutines, readRoutine, readSlot, sendRoutine } from "./send";
+import { day, type HevyRoutine } from "./routine";
+import { listRoutines, readRoutine, readSlot, sendRoutine, type Outcome } from "./send";
 import { prepare, surprisesIn } from "./session";
-import { exercises, plannedSessions, recentWork } from "./sources";
+import { exercises, plannedSessions, recentWork, type PlannedSession } from "./sources";
 import { accessToken, cleanUp, currentToken, deleteUser, endSession, forgetMatch, readMatches, removeConnection, saveConnection, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
 import { dayIn, noteDone, readSync, runDue, setAuto, syncIfDue, syncNow } from "./sync";
 import { webhook } from "./webhooks";
@@ -42,7 +44,16 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const user = () => session ? userForSession(env, session) : Promise.resolve(null);
 
   if (request.method === "GET" || request.method === "HEAD") {
-    if (pathname === "/") return homePage(env, await user(), searchParams.get("notice"));
+    if (pathname === "/") {
+      const current = await user();
+      return current?.connected.includes("intervals") ? redirect("/sessions") : homePage(env, current, searchParams.get("notice"));
+    }
+    if (pathname === "/settings" || pathname === "/try" || pathname === "/try/sent") {
+      const current = await user();
+      if (!current) return goHome("sign_in_first");
+      if (pathname === "/settings") return settingsPage(env, current);
+      return pathname === "/try" ? tryIt(env, current, todayFor(request), null) : trySentPage(env, current, day(todayFor(request), true));
+    }
     if (pathname === "/privacy") return privacyPage(env);
     if (pathname === "/plan-with-ai") return assistantPage();
     if (pathname === "/sessions") {
@@ -69,7 +80,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
   }
 
-  if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches", "/matches/forget", "/sessions/send", "/auto-sync", "/sync"].includes(pathname)) {
+  if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches", "/matches/forget", "/sessions/send", "/auto-sync", "/sync", "/try"].includes(pathname)) {
     if (request.headers.get("Origin") !== env.APP_ORIGIN) return messagePage("Request blocked", "That request didn't come from this site.", 403);
     const current = await user();
     if (!session || !current) return goHome("sign_in_first", [clear(SESSION)]);
@@ -77,7 +88,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       await endSession(env, session);
       return goHome("signed_out", [clear(SESSION)]);
     }
-    if (pathname === "/matches") return saveChoices(env, current, await readForm(request));
+    if (pathname === "/try") return tryIt(env, current, todayFor(request), await readForm(request));
+    if (pathname === "/matches") {
+      const notice = await saveChoices(env, current, await readForm(request));
+      await syncNow(env, current.id);
+      return redirect(`/sessions?notice=${notice}`);
+    }
     if (pathname === "/matches/forget") {
       const form = await readForm(request);
       await forgetMatch(env, current.id, form.get("key") ?? "", form.get("kind") ?? "");
@@ -153,6 +169,48 @@ async function showSend(env: Env, user: User, today: string, eventId: string, no
   });
 }
 
+const TYPED = "typed", MAX_TYPED = 5_000;
+
+/**
+ * One page that reads, matches, previews and sends a session written here, for anyone without an intervals.icu account.
+ * The text travels in the form each time and is never stored.
+ */
+async function tryIt(env: Env, user: User, today: string, form: URLSearchParams | null): Promise<Response> {
+  const text = (form?.get("text") ?? EXAMPLE).slice(0, MAX_TYPED);
+  let notice: string | null = form?.has("name") ? await saveChoices(env, user, form) : null;
+  const [matches, slot, token] = await Promise.all([readMatches(env, user.id), readSlot(env, user.id), currentToken(env, user.id, "hevy")]);
+  const { session, plan, routine, hash } = await prepare({ id: TYPED, name: "Example session", date: today, minutes: null, description: text, typed: true }, matches);
+  if (form?.has("hash") && routine) {
+    if (hash !== form.get("hash")) notice = "changed";
+    else if (form.has("routine") && !form.get("routine")) notice = "full";
+    else {
+      const outcome = await trySending(env, user, token, session, routine, form.get("routine"));
+      if (outcome === "sent") return redirect("/try/sent");
+      notice = outcome;
+    }
+  }
+  const missing = unmatched(plan.exercises, matches).slice(0, MAX_CHOICES);
+  const [{ recent }, templates, current] = await Promise.all([recentWork(token), missing.length ? exercises(token) : [], routine && slot?.routineId ? readRoutine(token, slot.routineId) : null]);
+  const suggestions = suggest(missing, templates, recent);
+  return tryPage({
+    text, notice, toMatch: missing.map((item, i) => ({ ...item, suggestion: suggestions[i] })), templates, plan, matches,
+    send: routine && hash ? {
+      session, plan, matches, routine, hash, replaces: current?.title ?? null, edited: false, update: current !== null && slot?.eventId === TYPED,
+      surprises: surprisesIn(plan, matches, recent), handOver: notice === "full" && !current ? await listRoutines(token) : null,
+    } : null,
+  });
+}
+
+async function trySending(env: Env, user: User, token: string, session: PlannedSession, routine: HevyRoutine, handOver: string | null): Promise<Outcome | "refused" | "unknown"> {
+  try {
+    return await sendRoutine(env, user.id, token, session, routine, { handOver });
+  } catch (error) {
+    if (error instanceof AccessEnded) throw error;
+    log("send_failed", { error });
+    return error instanceof ProviderError && error.refused ? "refused" : "unknown";
+  }
+}
+
 /** Sends only what the person saw: if the plan or a match changed since the preview, they are shown the new version instead. */
 async function send(env: Env, user: User, today: string, form: URLSearchParams): Promise<Response> {
   const eventId = form.get("event") ?? "", back = (notice: string) => redirect(`/sessions/send?event=${encodeURIComponent(eventId)}&notice=${notice}`);
@@ -160,22 +218,16 @@ async function send(env: Env, user: User, today: string, form: URLSearchParams):
   if (!ready) return redirect("/sessions?notice=not_ready");
   if (ready.hash !== form.get("hash")) return back("changed");
   if (form.has("routine") && !form.get("routine")) return back("full");
-  try {
-    const outcome = await sendRoutine(env, user.id, await currentToken(env, user.id, "hevy"), ready.session, ready.routine, { handOver: form.get("routine") });
-    if (outcome !== "sent") return back(outcome);
-    await syncNow(env, user.id); // Clears whatever auto-sync was waiting for.
-    return redirect("/sessions?notice=sent");
-  } catch (error) {
-    if (error instanceof AccessEnded) throw error;
-    log("send_failed", { error });
-    return back(error instanceof ProviderError && error.refused ? "refused" : "unknown");
-  }
+  const outcome = await trySending(env, user, await currentToken(env, user.id, "hevy"), ready.session, ready.routine, form.get("routine"));
+  if (outcome !== "sent") return back(outcome);
+  await syncNow(env, user.id); // Clears whatever auto-sync was waiting for.
+  return redirect("/sessions?notice=sent");
 }
 
 const MAX_CHOICES = 40;
 
 /** Each choice is checked against the person's own Hevy list, so only a real exercise that fits the sets is ever saved. */
-async function saveChoices(env: Env, user: User, form: URLSearchParams): Promise<Response> {
+async function saveChoices(env: Env, user: User, form: URLSearchParams): Promise<"saved" | "some"> {
   const [names, kinds, picks, others] = ["name", "kind", "pick", "other"].map(field => form.getAll(field));
   const templates = await exercises(await currentToken(env, user.id, "hevy"));
   const matches: Match[] = [];
@@ -188,8 +240,7 @@ async function saveChoices(env: Env, user: User, form: URLSearchParams): Promise
     else refused = true;
   }
   await saveMatches(env, user.id, matches);
-  if (matches.length) await syncNow(env, user.id);
-  return redirect(`/sessions?notice=${refused || !matches.length ? "some" : "saved"}`);
+  return refused || !matches.length ? "some" : "saved";
 }
 
 /** The time zone Cloudflare works out for the request. Stored only when auto-sync is turned on or off. */
@@ -225,7 +276,7 @@ async function finishAuth(env: Env, provider: Provider, params: URLSearchParams,
   }
   if (provider === "intervals") {
     await saveConnection(env, user!.id, provider, grant);
-    return goHome("intervals_connected", [done]);
+    return redirect("/sessions?notice=connected", [done]);
   }
   return goHome("signed_in", [done, cookie(SESSION, await signIn(env, grant), SESSION_DAYS * 86_400)]);
 }

@@ -103,7 +103,7 @@ describe("signing in with Hevy", () => {
     expect(signedIn).toContain("/sign-out");
     expect(signedIn).toContain("<h1>Now connect intervals.icu</h1>");
     await b.connect("intervals");
-    expect((await b.send("/")).text).toContain("<h1>Your connections</h1>");
+    expect((await b.send("/settings")).text).toContain("<h1>Settings</h1>");
   });
   it("sets protected cookies", async () => {
     const b = new Browser(), { state } = await b.begin("hevy");
@@ -143,9 +143,9 @@ describe("connecting intervals.icu", () => {
   it("asks for read-only calendar access and connects", async () => {
     const b = new Browser(); await b.connect("hevy");
     expect((await b.begin("intervals")).to.searchParams.get("scope")).toBe("CALENDAR:READ");
-    expect((await b.connect("intervals")).location).toBe("/?notice=intervals_connected");
+    expect((await b.connect("intervals")).location).toBe("/sessions?notice=connected");
     expect(await rows("SELECT external_id FROM connections WHERE provider = 'intervals'")).toEqual([{ external_id: "2049151" }]);
-    expect((await b.send("/")).text).toContain("/disconnect/intervals");
+    expect((await b.send("/settings")).text).toContain("/disconnect/intervals");
   });
   it("refuses a grant without calendar access", async () => {
     const b = new Browser(); await b.connect("hevy");
@@ -456,7 +456,7 @@ describe("sending a session to Hevy", () => {
     const hevy = hevyAccount([tuesday()]), b = await matched();
     await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
     hevy.events = [tuesday("- Squat 105 kg 3×5")];
-    expect((await b.send("/sessions")).text).toContain("Changed since you sent it");
+    expect((await b.send("/sessions")).text).toContain("Changed since it went to Hevy");
     expect((await preview(b)).page).not.toContain("You've changed this routine");
     hevy.routines[0].exercises[0].rest_seconds = 300;
     const { page, form } = await preview(b);
@@ -572,7 +572,7 @@ describe("auto-sync", () => {
     hevy.workouts = [done("routine-1")];
     expect((await fromHevy()).status).toBe(200); await settled();
     expect(hevy.routines).toHaveLength(1); expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
-    expect((await b.send("/sessions")).text).toContain("Done");
+    expect((await b.send("/sessions")).text).toContain("is done");
     // The same workout doesn't count for the session that replaced it.
     await fromHevy(); await settled(); await b.post("/sync");
     expect(hevy.routines[0].title).toBe("Strength B – Fri 8 Jan");
@@ -682,7 +682,7 @@ describe("auto-sync", () => {
     await b.post("/sync");
     let s = await state();
     expect(s).toMatchObject({ attempts: 1, busy_until: null, held: null }); expect(s.due_at).toBeGreaterThan(Date.now() + 4 * 60_000);
-    expect((await b.send("/")).status).toBe(200);
+    expect((await b.send("/settings")).status).toBe(200);
     calls = []; await tick(); expect(calls).toEqual([]); // Not yet.
     await db.prepare("UPDATE sync SET due_at = 1, attempts = 7").run(); await tick();
     expect(await state()).toMatchObject({ due_at: null, attempts: 0, held: "failed" });
@@ -711,5 +711,82 @@ describe("auto-sync", () => {
     await (await mf.getWorker()).scheduled({ cron: "17 3 * * *" }); expect(await rows("SELECT * FROM done")).toHaveLength(1);
     await db.prepare("UPDATE done SET event_date = '2026-01-01'").run();
     await (await mf.getWorker()).scheduled({ cron: "17 3 * * *" }); expect(await rows("SELECT * FROM done")).toEqual([]);
+  });
+});
+
+describe("trying it without intervals.icu", () => {
+  const signedIn = async () => { const b = new Browser(); await b.connect("hevy"); return b; };
+  const TEXT = "- Squat 60 kg 3×5, rest 3 min\n- Pull-ups 3×8–10";
+  const hidden = (page: string) => ({ hash: page.match(/name="hash" value="(\w+)"/)?.[1] ?? "" });
+  it("reads, matches, previews and sends an edited session, and stores none of its text", async () => {
+    const hevy = hevyAccount([]), b = await signedIn();
+    expect((await b.send("/")).text).toContain('href="/try"');
+    const first = (await b.send("/try")).text;
+    expect(first).toContain("Romanian deadlift"); expect(first).toContain("Match your exercises"); expect(first).not.toContain("Send to Hevy</button>");
+    const edited = (await b.post("/try", ORIGIN, { text: TEXT })).text;
+    expect(edited).toContain("<b>Squat</b> is Squat (Barbell)");
+    const ready = (await b.post("/try", ORIGIN, { text: TEXT, ...MATCHES })).text;
+    expect(ready).toContain("Matches saved."); expect(ready).toContain("3 sets of 5 at 60 kg, 3 min rest"); expect(ready).toContain("3 sets of 8 to 10, 2 min rest"); expect(ready).toContain("Rest is 2 min unless"); expect(ready).toContain("- Pull-ups 3×8–10</textarea>"); expect(hevy.writes).toEqual([]);
+    const sent = await b.post("/try", ORIGIN, { text: TEXT, ...hidden(ready) });
+    expect(sent.location).toBe("/try/sent");
+    expect(hevy.routines).toMatchObject([{ folder_id: 40, title: expect.stringMatching(/^Example session – /), notes: expect.stringMatching(/^Sent from Workout Planner, /), exercises: [{ rest_seconds: 180 }, { rest_seconds: 120 }] }]);
+    const after = (await b.send("/try/sent")).text;
+    expect(after).toContain(hevy.routines[0].title); expect(after).toContain('href="/auth/intervals"');
+    expect(JSON.stringify([await rows("SELECT * FROM slots"), await rows("SELECT * FROM users"), await rows("SELECT * FROM matches")])).not.toMatch(/60 kg|3×5/);
+    expect(calls.some(call => call.url.includes("intervals.icu"))).toBe(false);
+  });
+  it("sends only what was shown, updates the same routine next time, and gives way to a real session", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await signedIn();
+    const page = (await b.post("/try", ORIGIN, { text: TEXT, ...MATCHES })).text;
+    const swapped = await b.post("/try", ORIGIN, { text: "- Squat 200 kg 3×5", ...hidden(page) });
+    expect(swapped.status).toBe(200); expect(swapped.text).toContain("changed while you were looking"); expect(hevy.writes).toEqual([]);
+    await b.post("/try", ORIGIN, { text: TEXT, ...hidden(page) });
+    const lighter = (await b.post("/try", ORIGIN, { text: "- Squat 50 kg 3×5" })).text; expect(lighter).toContain("Update in Hevy");
+    await b.post("/try", ORIGIN, { text: "- Squat 50 kg 3×5", ...hidden(lighter) });
+    await b.connect("intervals");
+    const real = await preview(b); expect(real.page).toContain("This replaces “Example session – ");
+    await b.post("/sessions/send", ORIGIN, real.form);
+    expect(hevy.routines).toHaveLength(1); expect(hevy.routines[0].title).toBe("Strength A – Tue 5 Jan");
+  });
+  it("lets a full free account choose which routine to use", async () => {
+    const hevy = hevyAccount([], { limit: 1 }), b = await signedIn();
+    hevy.routines.push({ id: "old", title: "Old programme", folder_id: 7, created_at: "2026-01-01T00:00:00Z", exercises: [] });
+    const page = (await b.post("/try", ORIGIN, { text: TEXT, ...MATCHES })).text;
+    const full = (await b.post("/try", ORIGIN, { text: TEXT, ...hidden(page) })).text;
+    expect(full).toContain("already has 4 routines"); expect(full).toContain('<option value="old">Old programme</option>');
+    expect((await b.post("/try", ORIGIN, { text: TEXT, ...hidden(full), routine: "" })).text).toContain("Choose one below");
+    expect((await b.post("/try", ORIGIN, { text: TEXT, ...hidden(full), routine: "old" })).location).toBe("/try/sent");
+    expect(hevy.routines).toMatchObject([{ id: "old", folder_id: 7, title: expect.stringContaining("Example session") }]);
+  });
+  it("needs a sign-in, escapes what's typed and copes with nothing to read", async () => {
+    expect((await new Browser().send("/try")).location).toBe("/?notice=sign_in_first");
+    hevyAccount([]); const b = await signedIn();
+    expect((await b.post("/try", "https://evil.test", { text: TEXT })).status).toBe(403);
+    const odd = (await b.post("/try", ORIGIN, { text: "</textarea><script>alert(1)</script>" })).text;
+    expect(odd).not.toContain("<script"); expect(odd).toContain("There are no exercises here yet");
+    expect((await b.post("/try", ORIGIN, { text: "- Squat 60 3×5" })).text).toContain("fix it above");
+  });
+});
+
+describe("the sessions page", () => {
+  it("is where someone who's connected lands, with settings one tap away", async () => {
+    hevyAccount([tuesday(), friday]); const b = await matched();
+    expect((await b.send("/")).location).toBe("/sessions");
+    expect((await b.send("/sessions")).text).toContain('<a href="/settings">Settings</a>');
+    const settings = (await b.send("/settings")).text; expect(settings).toContain("Disconnect"); expect(settings).toContain("Sign out");
+  });
+  it("shows clear matches as already made and asks only about the rest", async () => {
+    hevyAccount([tuesday("- Squat 60 kg 3×5\n- Zercher thing 40 kg 3×5")]); const b = await connected();
+    const page = (await b.send("/sessions")).text;
+    expect(page).toContain("<summary><b>Squat</b> is Squat (Barbell)</summary>"); expect(page).toContain("<legend>Zercher thing"); expect(page).not.toContain("<legend>Squat");
+    hevyAccount([tuesday()]); expect((await b.send("/sessions")).text).toContain("These are right</button>");
+  });
+  it("shows the rest timer in the preview, and says what auto-sync will send next", async () => {
+    hevyAccount([tuesday(), friday]); const b = await matched();
+    const first = await preview(b); expect(first.page).toContain("3 sets of 5 at 100 kg, 2 min rest");
+    await b.post("/sessions/send", ORIGIN, first.form); expect((await b.send("/sessions")).text).toContain("Not in Hevy yet");
+    await b.post("/auto-sync", ORIGIN, { on: "1" });
+    const page = (await b.send("/sessions")).text;
+    expect(page).toContain("Goes to Hevy after Strength A"); expect(page).toContain("Send this one now"); expect(page).toContain("Open the Workout tab in Hevy and look for “Strength A – Tue 5 Jan”");
   });
 });

@@ -5,7 +5,7 @@ export const styles = (fontPath: string) => `@font-face{font-family:"Familjen Gr
 *{box-sizing:border-box}
 body{margin:0;background:var(--ground);color:var(--ink);font:1.125rem/1.5 "Familjen Grotesk",system-ui,sans-serif}
 header,main,footer{max-width:66rem;margin-inline:auto;padding-inline:var(--gutter)}
-header{padding-top:1.25rem}
+header{padding-top:1.25rem;display:flex;justify-content:space-between;align-items:center;gap:1rem}
 .brand{display:inline-flex;align-items:center;gap:.65rem;color:inherit;text-decoration:none;font-weight:600}
 .brand img{display:block}
 main{padding-block:3rem 4rem}
@@ -20,7 +20,7 @@ strong,b{font-weight:600}
 .lead{font-size:1.3125rem;line-height:1.42;max-width:44ch}
 .steps{max-width:46ch}
 .button,button{display:inline-block;font:inherit;font-weight:600;border:2px solid var(--ink);border-radius:4px;padding:.6rem 1.1rem;background:var(--ink);color:var(--ground);text-decoration:none;cursor:pointer}
-button.quiet{background:none;color:var(--ink)}
+button.quiet,.button.quiet{background:none;color:var(--ink)}
 button.danger{background:none;border-color:var(--danger);color:var(--danger)}
 :focus-visible{outline:3px solid var(--ink);outline-offset:3px}
 .notice{border-left:6px solid var(--ink);padding-left:.9rem;margin-bottom:2rem}
@@ -52,8 +52,12 @@ fieldset{border:0;padding:0;margin:0 0 1.75rem;max-width:30rem;min-width:0}
 legend{padding:0;font-weight:600;font-size:1.25rem}
 legend span{font-weight:400;font-size:1rem;color:var(--soft)}
 label{display:block;margin:.25rem 0 .2rem;color:var(--soft);font-size:1rem}
-select,input{font:inherit;width:100%;padding:.55rem .6rem;border:2px solid var(--steel);border-radius:4px;background:var(--ground);color:var(--ink)}
+select,input,textarea{font:inherit;width:100%;padding:.55rem .6rem;border:2px solid var(--steel);border-radius:4px;background:var(--ground);color:var(--ink)}
 fieldset details{margin-top:.25rem}
+textarea{display:block;margin-bottom:1rem;resize:vertical;max-width:40rem}
+.matched{border-top:1px solid var(--line);margin-bottom:1.5rem;max-width:30rem}
+.matched>details{margin:0;border-bottom:1px solid var(--line)}
+.matched fieldset{margin:.25rem 0 1rem}
 .split>details{margin-top:0}
 .split>details>summary{padding-top:0}
 .row{display:flex;flex-wrap:wrap;gap:.75rem}
