@@ -615,6 +615,14 @@ describe("auto-sync", () => {
     await b.post("/sessions/send", ORIGIN, (await preview(b)).form);
     expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
   });
+  it("doesn't mistake Hevy's “update routine” after a workout for an edit to protect", async () => {
+    const { hevy, b } = await auto([tuesday(), gym("- Zercher carry 3×8", { id: 2, name: "Strength B", start_date_local: "2027-01-08T00:00:00" })]);
+    (hevy.routines[0].exercises[0] as any).sets.pop(); hevy.workouts = [done("routine-1")];
+    await fromHevy(); expect((await settled()).held).toBe("match");
+    expect(hevy.routines[0].title).toBe("Check the app before Strength B – Fri 8 Jan");
+    hevy.events = [tuesday(), friday]; await b.post("/auto-sync", ORIGIN, { on: "0" });
+    expect((await preview(b, "2")).page).not.toContain("You've changed this routine");
+  });
   it("puts the session back if the line that couldn't be read is undone", async () => {
     const { hevy } = await auto();
     hevy.events = [tuesday("- Squat 100 kh 3×5"), friday]; await fromIntervals(); expect((await settled()).held).toBe("problem");

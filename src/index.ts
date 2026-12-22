@@ -143,10 +143,11 @@ async function showSend(env: Env, user: User, today: string, eventId: string, no
   const [ready, slot] = await Promise.all([readyToSend(env, user, today, eventId), readSlot(env, user.id)]);
   if (!ready) return redirect("/sessions?notice=not_ready");
   const token = await currentToken(env, user.id, "hevy");
-  const [{ recent }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
+  const [{ recent, workouts }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
+  const done = await noteDone(env, user.id, slot, workouts);
   const full = notice === "full" && !current;
   return sendPage({
-    ...ready, notice, replaces: current?.title ?? null, edited: current !== null && current.hash !== slot?.hevyHash, update: current !== null && slot?.eventId === ready.session.id,
+    ...ready, notice, replaces: current?.title ?? null, edited: current !== null && current.hash !== slot?.hevyHash && !done.has(slot?.eventId ?? ""), update: current !== null && slot?.eventId === ready.session.id,
     surprises: surprisesIn(ready.plan, ready.matches, recent),
     handOver: full ? await listRoutines(token) : null,
   });
