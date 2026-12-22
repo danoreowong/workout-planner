@@ -3,6 +3,8 @@
 Public, multi-user Cloudflare Worker that turns planned gym sessions from intervals.icu into Hevy routines.
 
 - This repo is public. No real tokens, personal training data or account details in code, tests, fixtures or commits.
+- Merging to `main` deploys to the live site. Always work on a branch and open a pull request; never push to `main`.
+- Migrations run on deploy, before the new code. Keep them additive so the old code still works if the deploy then fails.
 - Credentials live in Cloudflare secrets. Never log tokens, OAuth codes or query strings; request logging and traces are off for that reason.
 - Tokens are stored encrypted, bound to one user and field. Hevy refresh tokens work once: save the new one before using the new access token, and never refresh the same one twice at once.
 - Only ever change Hevy routines the app created or the user handed over, and only after approval or with auto-sync on. Hevy has no delete for routines.

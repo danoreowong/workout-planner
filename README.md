@@ -44,7 +44,7 @@ To sign in for real, put your own OAuth app details in `.dev.vars`.
 ## Deploy
 
 1. Add the Actions secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit, D1 Edit and Account Settings Read) and `CLOUDFLARE_ACCOUNT_ID`.
-2. Actions → Deploy → Run workflow. It tests, updates the database, then deploys.
+2. Merge to `main`. The Deploy workflow tests, updates the database, deploys and checks the live site. Changes to Markdown files alone don't trigger it. To deploy by hand: Actions → Deploy → Run workflow.
 3. In Cloudflare, open the Worker's Variables and Secrets and add these as secrets. Sign-in stays closed until they're set.
 
 | Secret | Value |
