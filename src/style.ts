@@ -4,7 +4,8 @@ export const CSS = `:root{color-scheme:light dark;--bg:#eceef1;--card:#fff;--ink
 body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header,main,footer{max-width:60rem;margin:0 auto;padding:0 1.25rem}
 header{padding-top:1.25rem}
-.brand{color:inherit;text-decoration:none;font-weight:700}
+.brand{display:inline-flex;align-items:center;gap:.6rem;color:inherit;text-decoration:none;font-weight:700}
+.brand img{display:block}
 main{padding-top:2.5rem;padding-bottom:3rem}
 h1{font-size:clamp(2.1rem,7vw,3.6rem);line-height:1.04;letter-spacing:-.035em;font-weight:800;margin:0 0 1rem;max-width:15ch;text-wrap:balance}
 h1.small{font-size:clamp(1.7rem,5vw,2.2rem);letter-spacing:-.025em;max-width:none}
