@@ -114,8 +114,8 @@ describe("building the Hevy routine", () => {
     expect(routine.exercises[0]).toEqual({
       exercise_template_id: "SQUAT001", superset_id: 0, rest_seconds: 120, pinned_notes: [],
       sets: [
-        { type: "warmup", weight_kg: 40, reps: 10, rep_range: null, ...none }, { type: "warmup", weight_kg: 70, reps: 5, rep_range: null, ...none },
-        { type: "normal", weight_kg: 112.5, reps: 3, rep_range: null, ...none }, { type: "normal", weight_kg: 112.5, reps: 3, rep_range: null, ...none },
+        { type: "warmup", weight_kg: 40, reps: 10, ...none }, { type: "warmup", weight_kg: 70, reps: 5, ...none },
+        { type: "normal", weight_kg: 112.5, reps: 3, ...none }, { type: "normal", weight_kg: 112.5, reps: 3, ...none },
       ],
     });
     expect(routine.exercises[1]).toMatchObject({ superset_id: 0, pinned_notes: [{ content: "light on the left" }], sets: [{ reps: null, rep_range: { start: 8, end: 10 } }, {}] });

@@ -20,15 +20,21 @@ export async function exercises(token: string): Promise<Template[]> {
 /** The heaviest set and most reps the last time each exercise was done. */
 export type Recent = Map<string, { kg: number; reps: number }>;
 
-/** From the last 20 workouts, newest first. Only used for suggestions and warnings, so a failure here is not a problem. */
-export async function recentWork(token: string): Promise<Recent> {
+export type LoggedWorkout = { routineId: string | null; startedAt: number };
+
+/** The last 20 workouts, newest first. A failed page only means fewer suggestions, warnings and ticks. */
+export async function recentWork(token: string): Promise<{ recent: Recent; workouts: LoggedWorkout[] }> {
   const pages = await Promise.allSettled(RECENT_PAGES.map(page => callJson("hevy", `${HEVY}/workouts?page=${page}&pageSize=10`, token)));
   const recent: Recent = new Map();
-  for (const exercise of pages.flatMap(page => page.status === "fulfilled" ? list((page.value as Page).workouts) : []).flatMap(workout => list(workout.exercises))) {
+  const logged = pages.flatMap(page => page.status === "fulfilled" ? list((page.value as Page).workouts) : []);
+  for (const exercise of logged.flatMap(workout => list(workout.exercises))) {
     const id = exercise.exercise_template_id, sets = list(exercise.sets).filter(set => set.type !== "warmup");
-    if (typeof id === "string" && !recent.has(id)) recent.set(id, { kg: Math.max(0, ...sets.map(set => Number(set.weight_kg) || 0)), reps: Math.max(0, ...sets.map(set => Number(set.reps) || 0)) });
+    if (typeof id !== "string") continue;
+    // After a day of warm-up sets only, the numbers come from the time before.
+    const known = recent.get(id);
+    if (!known || !(known.kg || known.reps)) recent.set(id, { kg: Math.max(0, ...sets.map(set => Number(set.weight_kg) || 0)), reps: Math.max(0, ...sets.map(set => Number(set.reps) || 0)) });
   }
-  return recent;
+  return { recent, workouts: logged.map(({ routine_id, start_time }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: Date.parse(String(start_time)) || 0 })) };
 }
 
 export type PlannedSession = Session & { id: string; description: string };
