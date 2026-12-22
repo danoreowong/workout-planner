@@ -1,0 +1,200 @@
+// Reads the text of a planned gym session: one exercise per line, everything else is notes.
+// A line that could mean two things is reported as a problem and never guessed, because a wrong guess ends up on the bar.
+
+export type PlannedSet = {
+  type: "warmup" | "normal";
+  weightKg: number | null;
+  reps: number | null;
+  repRange: { start: number; end: number } | null;
+  seconds: number | null;
+};
+export type PlannedExercise = { name: string; notes: string; sets: PlannedSet[]; restSeconds: number | null; superset: string | null };
+export type Problem = { line: string; reason: string };
+export type Plan = { exercises: PlannedExercise[]; notes: string[]; problems: Problem[] };
+
+const MAX_LINES = 100, MAX_LINE = 400, MAX_SETS = 12, MAX_TOTAL_SETS = 30, MAX_REPS = 100, MAX_KG = 600, MAX_SECONDS = 3600;
+
+const NUM = String.raw`\d+(?:[.,]\d+)?`, UNIT = String.raw`(?:kgs?|kilos?|lbs?|pounds?)\b`, X = String.raw`\s*[x×*]\s*`, DASH = String.raw`\s*[-–—]\s*`;
+const WEIGHT = new RegExp(String.raw`(?:(?:bw|bodyweight)\s*\+\s*|\+\s*)?(?<![\d.,])(${NUM})\s*(${UNIT})|\b(?:bw|bodyweight)\b`, "i");
+// "2×16 kg" is not two sets of 16, hence the check that no weight unit follows.
+const SETS = new RegExp(String.raw`(?<![\d.,/])(?<![×x*]\s?)(\d+)${X}(?:(\d+)(?:${DASH}(\d+))?(?![\d.,]*\d)(?!\s*${UNIT})(?:\s*(seconds|second|secs|sec|s|minutes|minute|mins|min|m)\b)?|(amrap|max|failure)\b)`, "i");
+const PER_SIDE = String.raw`(?:(?:per|each|a|/)\s*(?:leg|side|arm|hand)|each|e/s)\b`;
+const AFTER_SETS = new RegExp(String.raw`^\s*(?:reps?\b)?\s*(${PER_SIDE})?`, "i");
+const WEIGHT_NEXT = new RegExp(String.raw`^\s*,?\s*(?:@|at\b|with\b|x|×|\*)?\s*(?:${WEIGHT.source})`, "i");
+const SIDE_WEIGHT = /^\s*(?:\/|per|each|a)\s*side\b/i;
+const STRAIGHT_AFTER = /\s+((?:straight|right|immediately) after)\s*$/i;
+const SEPARATOR = /^\s*(?:[;,+&/]|then\b|and\b)\s*(?:then\b\s*)?/i;
+const WARMUP_ITEM = String.raw`(${NUM})\s*(${UNIT})?${X}(\d+)(?!\d)`;
+const WARMUP = new RegExp(String.raw`,?\s*(?:\bwu\b|\bwarm[- ]?ups?(?:\s+sets?)?\b)\s*:?\s*(${WARMUP_ITEM}(?:\s*[,;]\s*${WARMUP_ITEM})*)`, "i");
+const TIME = String.raw`(?:(\d+)\s*(seconds|secs|sec|s|minutes|mins|min|m)\b|(\d+):([0-5]\d)\b)`;
+const REST = new RegExp(String.raw`,?\s*\brest(?:ing)?\s*:?\s*(?:for\s+)?${TIME}`, "i"), REST_LAST = new RegExp(String.raw`,?\s*(?<![\d:])(?<![–—-]\s?)${TIME}\s*rest\b`, "i");
+const BULLET = /^\s*(?:[-•*‣◦·–]\s+|•|\d{1,2}[.)]\s+)/;
+
+class Unclear extends Error {}
+
+const number = (text: string) => Number(text.replace(",", "."));
+const isLb = (unit: string) => /^(lb|pound)/i.test(unit);
+function toKg(text: string, lb: boolean): number {
+  const kg = lb ? number(text) * 0.45359237 : number(text);
+  if (kg > MAX_KG) throw new Unclear(`${text} looks too heavy to be right.`);
+  return Math.round(kg * 1000) / 1000;
+}
+const toSeconds = (value: string, unit: string) => Number(value) * (/^m/i.test(unit) ? 60 : 1);
+const tidy = (text: string) => text.replace(/\s+/g, " ").replace(/\s+([,.;:)])/g, "$1").replace(/^[\s,;:.–—-]+|[\s,;:–—-]+$/g, "");
+
+export function readPlan(description: string): Plan {
+  const plan: Plan = { exercises: [], notes: [], problems: [] };
+  const lines = description.replace(/\r\n?/g, "\n").replace(/[\u00a0\u202f]/g, " ").split("\n").map(line => line.trim()).filter(Boolean);
+  // Once a session uses bullets for its exercises, a sentence that mentions sets ("115 kg 3×3 is due next week") is a note.
+  const bulleted = lines.some(line => BULLET.test(line) && SETS.test(line));
+  for (const [i, line] of lines.entries()) {
+    if (i >= MAX_LINES) { plan.problems.push({ line: line.slice(0, MAX_LINE), reason: `Only the first ${MAX_LINES} lines are read.` }); break; }
+    const isBullet = BULLET.test(line), text = line.replace(BULLET, "").replaceAll("**", "").trim();
+    if (line.length > MAX_LINE) {
+      plan.notes.push(text);
+      if (isBullet) plan.problems.push({ line: text, reason: "This is too long to read as an exercise." });
+      continue;
+    }
+    if (bulleted && !isBullet) { plan.notes.push(text); continue; }
+    try {
+      const exercise = readExercise(text);
+      if (exercise) { plan.exercises.push(exercise); continue; }
+      if (isBullet && /\d/.test(text)) throw new Unclear("There are no sets and reps here, such as 3×8.");
+      plan.notes.push(text);
+    } catch (error) {
+      if (!(error instanceof Unclear)) throw error;
+      plan.notes.push(text);
+      plan.problems.push({ line: text, reason: error.message });
+    }
+  }
+  // A letter used once isn't a superset.
+  for (const exercise of plan.exercises) {
+    if (plan.exercises.filter(other => other.superset === exercise.superset).length < 2) exercise.superset = null;
+  }
+  return plan;
+}
+
+function readExercise(line: string): PlannedExercise | null {
+  const prefix = /^([A-Z])\d[.):]?\s+(?=\D)/.exec(line);
+  let text = (prefix ? line.slice(prefix[0].length) : line)
+    .replace(new RegExp(String.raw`\b(\d+)\s*sets?\s*(?:of|x|×|,)?\s*(?=\d)`, "gi"), "$1×");
+
+  let restSeconds: number | null = null;
+  const rest = REST.exec(text) ?? REST_LAST.exec(text);
+  if (rest) {
+    restSeconds = rest[1] ? toSeconds(rest[1], rest[2]) : Number(rest[3]) * 60 + Number(rest[4]);
+    if (restSeconds > MAX_SECONDS) throw new Unclear("The rest time looks too long to be right.");
+    text = text.slice(0, rest.index) + " " + text.slice(rest.index + rest[0].length);
+  }
+
+  let warmup = "";
+  const wu = WARMUP.exec(text);
+  if (wu) {
+    const after = text.slice(wu.index + wu[0].length);
+    if (WEIGHT_NEXT.test(after)) throw new Unclear("Write warm-ups as weight × reps, such as wu 40×10, 70×5.");
+    warmup = wu[1];
+    text = text.slice(0, wu.index) + " " + after;
+  } else if (/\bwu\b/i.test(text)) throw new Unclear("Write warm-ups as weight × reps, such as wu 40×10, 70×5.");
+
+  const first = SETS.exec(text);
+  if (!first) {
+    if (warmup) throw new Unclear("There are warm-ups here but no working sets, such as 3×8.");
+    if (new RegExp(String.raw`\d${X}\d`, "i").test(text)) throw new Unclear("Write sets × reps with the weight next to it, such as 60 kg 3×5.");
+    return null;
+  }
+
+  // Everything before the first sets × reps: the name, then maybe a cue and a weight.
+  let head = text.slice(0, first.index), tail = text.slice(first.index), lb = false, weightKg: number | null = null, weighed = false;
+  const cues: string[] = [], sets: PlannedSet[] = [];
+  const use = (match: RegExpExecArray, after: string) => {
+    if (SIDE_WEIGHT.test(after)) throw new Unclear("Is that weight per side? Write the total, with “per side” after the reps if you mean those.");
+    weighed = true;
+    if (match[1]) { lb = isLb(match[2]); weightKg = toKg(match[1], lb); } else weightKg = null;
+  };
+  const headWeight = WEIGHT.exec(head);
+  if (headWeight) {
+    const before = head.slice(0, headWeight.index), between = head.slice(headWeight.index + headWeight[0].length);
+    if (/\d\s*[-–—x×*]\s*$|-\s*$/i.test(before)) throw new Unclear("Give one weight per set, such as 60 kg 3×5.");
+    if (WEIGHT.test(between)) throw new Unclear("There is more than one weight before the sets.");
+    use(headWeight, between);
+    head = before.replace(/(?:@|\bat)\s*$/i, "");
+    cues.push(between.replace(/\bfor\s*$/i, ""));
+  }
+
+  // One or more groups: "100 kg 1×5; 112.5 kg 2×3" or "3×5 @ 100 kg".
+  for (;;) {
+    const match = SETS.exec(tail)!;
+    tail = tail.slice(match[0].length);
+    const extra = AFTER_SETS.exec(tail)!;
+    tail = tail.slice(extra[0].length);
+    if (extra[1] && !cues.includes(extra[1])) cues.push(extra[1]);
+    const next = WEIGHT_NEXT.exec(tail);
+    // "1×5, 112.5 kg 2×3": that weight belongs to the sets after it, not these.
+    const belongsToNext = next && !/^\s*,?\s*(?:@|at\b)/i.test(next[0]) && new RegExp(`^\\s*(?:for\\s*)?(?:${SETS.source})`, "i").test(tail.slice(next[0].length));
+    if (next && !belongsToNext) {
+      if (weighed && !sets.length) throw new Unclear("There are two weights for the same sets.");
+      tail = tail.slice(next[0].length);
+      use(next, tail);
+      const late = AFTER_SETS.exec(tail)!;
+      if (late[1]) { cues.push(late[1]); tail = tail.slice(late[0].length); }
+    } else if (next && !weighed) throw new Unclear("Only some of these sets have a weight.");
+    sets.push(...group(match, weightKg));
+    if (sets.length > MAX_TOTAL_SETS) throw new Unclear("There are too many sets on one line.");
+    if (match[5]) cues.push(match[5]);
+
+    const separator = SEPARATOR.exec(tail), rest = separator ? tail.slice(separator[0].length) : tail;
+    const weight = WEIGHT_NEXT.exec(rest), start = weight ? rest.slice(weight[0].length).replace(/^\s*(?:for\s*)?/i, "") : rest.trimStart();
+    if (SETS.exec(start)?.index !== 0) break;
+    if (weight) use(weight, start);
+    tail = start;
+  }
+
+  if (!tidy(head)) {
+    // "3×10 press-ups": the name follows the sets.
+    const comma = tail.indexOf(","), named = comma < 0 ? tail : tail.slice(0, comma), later = WEIGHT.exec(named);
+    head = named; tail = comma < 0 ? "" : tail.slice(comma);
+    if (later && !weighed) {
+      use(later, named.slice(later.index + later[0].length));
+      for (const set of sets) set.weightKg = weightKg;
+      head = named.slice(0, later.index).replace(/(?:@|\bat|\bwith)\s*$/i, "");
+      cues.push(named.slice(later.index + later[0].length));
+    }
+  }
+  if (/^\s*,?\s*(?:@|at\b|x|×|\*)?\s*\d+(?:[.,]\d+)?(?![\d.,]*\s*(?:%|rir\b|rm\b|reps?\b|s\b|secs?\b|mins?\b))(?=\s*(?:$|[,;)]))/i.test(tail) || /\s@?\s*\d+(?:[.,]\d+)?\s*$/.test(head)) {
+    throw new Unclear("There is a number with no unit. Write 100 kg, 225 lb or RPE 8.");
+  }
+  if (!weighed && WEIGHT.test(tail)) throw new Unclear("Put the weight next to the sets, such as 60 kg 3×5.");
+
+  const comma = head.indexOf(",");
+  if (comma >= 0) { cues.unshift(head.slice(comma)); head = head.slice(0, comma); }
+  const straight = STRAIGHT_AFTER.exec(head);
+  if (straight) { cues.unshift(straight[1]); head = head.slice(0, straight.index); }
+  const name = tidy(head);
+  if (!/\p{L}/u.test(name)) throw new Unclear("There is no exercise name.");
+  cues.push(tail);
+  return { name, notes: cues.map(tidy).filter(Boolean).join(", "), sets: [...warmups(warmup, lb), ...sets], restSeconds, superset: prefix?.[1] ?? null };
+}
+
+function group(match: RegExpExecArray, weightKg: number | null): PlannedSet[] {
+  const [, count, low, high, unit] = match, n = Number(count);
+  if (n < 1 || n > MAX_SETS) throw new Unclear(`${n} sets looks wrong. Write sets first, then reps, such as 3×8.`);
+  const set: PlannedSet = { type: "normal", weightKg, reps: null, repRange: null, seconds: null };
+  if (low && unit) {
+    if (unit.toLowerCase() === "m") throw new Unclear("“m” could be metres or minutes. Write min for minutes.");
+    if (high) throw new Unclear("Give one time per set, such as 3×45s.");
+    set.seconds = toSeconds(low, unit);
+    if (!set.seconds || set.seconds > MAX_SECONDS) throw new Unclear("That time looks wrong.");
+  } else if (low) {
+    const start = Number(low), end = high ? Number(high) : start;
+    if (start < 1 || end < start || end > MAX_REPS) throw new Unclear("Those reps look wrong.");
+    if (end > start) set.repRange = { start, end }; else set.reps = start;
+  }
+  return Array.from({ length: n }, () => ({ ...set }));
+}
+
+function warmups(text: string, lb: boolean): PlannedSet[] {
+  return [...text.matchAll(new RegExp(WARMUP_ITEM, "gi"))].map(([, weight, unit, reps]) => {
+    if (Number(reps) < 1 || Number(reps) > MAX_REPS) throw new Unclear("Those warm-up reps look wrong.");
+    return { type: "warmup", weightKg: toKg(weight, unit ? isLb(unit) : lb), reps: Number(reps), repRange: null, seconds: null };
+  });
+}

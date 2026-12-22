@@ -10,7 +10,8 @@ An independent companion app, not made or endorsed by Hevy or intervals.icu. Bei
 
 - [x] Home page and privacy notice
 - [x] Sign in with Hevy, connect and disconnect intervals.icu, delete your account
-- [ ] Read planned sessions and turn them into sets
+- [x] Turn a written session into exercises and sets
+- [ ] Read planned sessions from the calendar
 - [ ] Match exercise names to Hevy's
 - [ ] Preview, approve and send to an "Up next" routine
 - [ ] Refill when a session is logged, missed or changed
@@ -24,6 +25,8 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/index.ts` | Routes, cookies, security headers, daily clean-up |
 | `src/providers.ts` | Hevy and intervals.icu OAuth |
 | `src/store.ts` | Accounts, sessions and connections in D1 |
+| `src/plan.ts` | Reads the text of a planned session into exercises and sets |
+| `src/routine.ts` | Turns those into the routine Hevy takes |
 | `src/crypto.ts` | Token encryption (AES-256-GCM) |
 | `src/pages.ts`, `src/style.ts`, `src/logo.ts`, `src/font.ts` | The pages |
 | `src/assets.ts` | Serves the styles, logo and font at addresses that change with their content |

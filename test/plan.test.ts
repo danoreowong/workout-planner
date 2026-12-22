@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import { readPlan, type PlannedSet } from "../src/plan";
+import { nameKey, toRoutine, unmatched } from "../src/routine";
+
+// Compact form: "w40x10" is a warm-up, "35x8-10" a rep range, "-x45s" a timed set with no weight.
+const compact = (set: PlannedSet) =>
+  `${set.type === "warmup" ? "w" : ""}${set.weightKg ?? "-"}x${set.repRange ? `${set.repRange.start}-${set.repRange.end}` : set.seconds ? `${set.seconds}s` : set.reps ?? "?"}`;
+const read = (line: string) => {
+  const { exercises: [exercise], problems } = readPlan(`- ${line}`);
+  expect(problems, line).toEqual([]);
+  return [exercise.name, exercise.sets.map(compact).join(" "), exercise.notes];
+};
+
+describe("reading an exercise line", () => {
+  it.each([
+    ["Squat 112.5 kg 2×3", "Squat", "112.5x3 112.5x3", ""],
+    ["Pulldown straight after, 35 kg 2×8–10", "Pulldown", "35x8-10 35x8-10", "straight after"],
+    ["Romanian deadlift 90 kg 3×8–10", "Romanian deadlift", "90x8-10 90x8-10 90x8-10", ""],
+    ["Bulgarian split squat 10 kg 2×8 per leg", "Bulgarian split squat", "10x8 10x8", "per leg"],
+    ["Deadlift 100 kg 2×3, only if the back, and hips, feel normal", "Deadlift", "100x3 100x3", "only if the back, and hips, feel normal"],
+    ["Squat 3x5 @ 100kg", "Squat", "100x5 100x5 100x5", ""],
+    ["Squat: 3 x 5 at 100 kg, 1x10 at 80 kg", "Squat", "100x5 100x5 100x5 80x10", ""],
+    ["Squat 100 kg 1×5; 112.5 kg 2×3", "Squat", "100x5 112.5x3 112.5x3", ""],
+    ["Squat 100 kg 1×5, 112.5 kg 2×3, belt on", "Squat", "100x5 112.5x3 112.5x3", "belt on"],
+    ["Squat 3x5x100kg", "Squat", "100x5 100x5 100x5", ""],
+    ["Squat 112,5 kg 3×5", "Squat", "112.5x5 112.5x5 112.5x5", ""],
+    ["Squat 100kg paused 3×5", "Squat", "100x5 100x5 100x5", "paused"],
+    ["3x10 goblet squat 16 kg, slow", "goblet squat", "16x10 16x10 16x10", "slow"],
+    ["3 sets of 8 rows @ 40kg", "rows", "40x8 40x8 40x8", ""],
+    ["1-arm row 20 kg 3×8 each side", "1-arm row", "20x8 20x8 20x8", "each side"],
+    ["Pull-up bw 2×5", "Pull-up", "-x5 -x5", ""],
+    ["Pull-up bw+10 kg 2×5", "Pull-up", "10x5 10x5", ""],
+    ["Pull-up 2×AMRAP", "Pull-up", "-x? -x?", "AMRAP"],
+    ["Plank 3×45s", "Plank", "-x45s -x45s -x45s", ""],
+    ["Plank 2×1 min", "Plank", "-x60s -x60s", ""],
+    ["Bench 135 lb 1x5 wu 45x10", "Bench", "w20.412x10 61.235x5", ""],
+    ["Squat 3×5 @ 80%", "Squat", "-x5 -x5 -x5", "@ 80%"],
+    // Numbers in a cue are not sets or weights.
+    ["Squat 100 kg 2×3, last time 3×3", "Squat", "100x3 100x3", "last time 3×3"],
+    ["Squat 100 kg 1×5, add 2.5 kg next time", "Squat", "100x5", "add 2.5 kg next time"],
+  ])("%s", (line, name, sets, notes) => expect(read(line)).toEqual([name, sets, notes]));
+
+  it.each([["rest 90s", 90], ["rest 2m", 120], ["rest 2:30", 150], ["2 min rest", 120]])("%s", (text, seconds) => {
+    expect(readPlan(`- Curl 10 kg 3×12 ${text}`).exercises[0]).toMatchObject({ name: "Curl", notes: "", restSeconds: seconds });
+  });
+});
+
+describe("lines it won't guess", () => {
+  it.each([
+    ["Squat 100 3×5", "no unit"], ["Squat 3×5 @ 100", "no unit"], ["Squat 3×5 @8", "no unit"],
+    ["Squat 100x5", "100 sets"], ["DB press 2×16 kg 3×10", "one weight"], ["DB press 16–18 kg 3×10", "one weight"],
+    ["Assisted pull-up -20 kg 3×8", "one weight"], ["Squat 20 kg per side 3×5", "per side"], ["Squat 3×5 @ 20 kg/side", "per side"],
+    ["Squat 3×5, add 2.5 kg next time", "next to the sets"], ["Squat 1×5, 112.5 kg 2×3", "Only some"], ["Squat 3×5 60 kg 3×3 80 kg", "Only some"],
+    ["Squat 100 kg 3×5 @ 90 kg", "two weights"], ["Farmer carry 24 kg 3×20m", "metres or minutes"], ["Squat 3×5 wu bar×10", "warm-ups"],
+    ["Squat 1000 kg 3×5", "too heavy"], ["Squat 5/3/1", "no sets"], ["Foam roll 5 min", "no sets"], ["3×5", "no exercise name"],
+  ])("%s", (line, reason) => {
+    const plan = readPlan(`- ${line}`);
+    expect(plan.exercises).toEqual([]);
+    expect(plan.problems).toEqual([{ line, reason: expect.stringContaining(reason) }]);
+    expect(plan.notes).toEqual([line]);
+  });
+});
+
+const SESSION = `Easy week: volume down.
+
+- A1 Squat 112.5 kg 2×3 wu 40×10, 70×5 rest 2m
+- A2 Pulldown 35 kg 2×8–10, light on the left
+- Face pulls 16.25 kg 2×15 rest 90s
+- Mobility
+
+Next week, 115 kg 3×3.`;
+
+describe("reading a session", () => {
+  it("keeps other lines as notes, even when they mention sets", () => {
+    const plan = readPlan(SESSION);
+    expect(plan.exercises.map(e => [e.name, e.superset])).toEqual([["Squat", "A"], ["Pulldown", "A"], ["Face pulls", null]]);
+    expect(plan.notes).toEqual(["Easy week: volume down.", "Mobility", "Next week, 115 kg 3×3."]);
+    expect(plan.problems).toEqual([]);
+  });
+  it("reads • bullets, numbered lists, plain lines and Windows line endings", () => {
+    for (const text of ["• Squat 60 kg 3×5\r\n• Row 40 kg 3×8", "1. Squat 60 kg 3×5\n2. Row 40 kg 3×8", "Squat 60 kg 3×5\nRow 40 kg 3×8"]) {
+      expect(readPlan(text).exercises.map(e => e.name)).toEqual(["Squat", "Row"]);
+    }
+  });
+  it("doesn't treat one lettered exercise as a superset", () => {
+    expect(readPlan("- A1 Squat 60 kg 3×5\n- B1 Row 40 kg 3×8").exercises.map(e => e.superset)).toEqual([null, null]);
+  });
+  it("handles empty and oversized text", () => {
+    expect(readPlan(" \n ")).toEqual({ exercises: [], notes: [], problems: [] });
+    expect(readPlan("- Squat 60 kg 3×5\n".repeat(500)).exercises).toHaveLength(100);
+    expect(readPlan(`- Squat ${"1×5 ".repeat(90)}`).problems[0].reason).toContain("too many sets");
+  });
+});
+
+describe("building the Hevy routine", () => {
+  const templates = new Map([["squat", "SQUAT001"], ["pulldown", "PULL0001"], ["face pull", "FACE0001"]]);
+  const session = { name: "Strength A", date: "2027-01-05", minutes: 40 };
+  it("fills in every field Hevy takes", () => {
+    const routine = toRoutine(readPlan(SESSION), session, templates);
+    expect(routine.title).toBe("Strength A – Tue 5 Jan");
+    expect(routine.notes).toBe("~40 min\nEasy week: volume down.\nMobility\nNext week, 115 kg 3×3.\nSynced from intervals.icu, 5 Jan");
+    const none = { distance_meters: null, custom_metric: null, duration_seconds: null };
+    expect(routine.exercises[0]).toEqual({
+      exercise_template_id: "SQUAT001", superset_id: 0, rest_seconds: 120, pinned_notes: [],
+      sets: [
+        { type: "warmup", weight_kg: 40, reps: 10, rep_range: null, ...none }, { type: "warmup", weight_kg: 70, reps: 5, rep_range: null, ...none },
+        { type: "normal", weight_kg: 112.5, reps: 3, rep_range: null, ...none }, { type: "normal", weight_kg: 112.5, reps: 3, rep_range: null, ...none },
+      ],
+    });
+    expect(routine.exercises[1]).toMatchObject({ superset_id: 0, pinned_notes: [{ content: "light on the left" }], sets: [{ reps: null, rep_range: { start: 8, end: 10 } }, {}] });
+    expect(routine.exercises[2]).toMatchObject({ exercise_template_id: "FACE0001", superset_id: null, rest_seconds: 90 });
+  });
+  it("won't build with an exercise that has no match, and asks about each name once", () => {
+    const plan = readPlan("- Squat 60 kg 3×5\n- Row 40 kg 3×8\n- row 40 kg 1×12");
+    expect(unmatched(plan, templates)).toEqual(["Row"]);
+    expect(() => toRoutine(plan, session, templates)).toThrow("No Hevy exercise for: Row");
+  });
+  it("treats small differences in a name as the same exercise", () => {
+    expect(nameKey("Face Pulls ")).toBe(nameKey("face-pull"));
+    expect(nameKey("Bench press")).toBe("bench press");
+  });
+});
