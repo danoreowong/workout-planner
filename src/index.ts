@@ -1,6 +1,7 @@
 import { asset } from "./assets";
+import { demo, DEMO_A } from "./demo";
 import { EXAMPLE } from "./guide";
-import { assistantPage, settingsPage, tryPage, trySentPage } from "./pages";
+import { assistantPage, demoPage, settingsPage, tryPage, trySentPage } from "./pages";
 import { randomToken, sameSecret } from "./crypto";
 import { canHold, KINDS, nameKey, suggest, unmatched, type Kind, type Match } from "./match";
 import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
@@ -43,6 +44,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const session = cookies.get(SESSION);
   const user = () => session ? userForSession(env, session) : Promise.resolve(null);
 
+  if (pathname === "/demo" && ["GET", "HEAD", "POST"].includes(request.method)) return showDemo(env, request, await user());
+
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") {
       const current = await user();
@@ -50,7 +53,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     if (pathname === "/settings" || pathname === "/try" || pathname === "/try/sent") {
       const current = await user();
-      if (!current) return goHome("sign_in_first");
+      if (!current) return pathname === "/try" ? redirect("/demo") : goHome("sign_in_first");
       if (pathname === "/settings") return settingsPage(env, current);
       return pathname === "/try" ? tryIt(env, current, todayFor(request), null) : trySentPage(env, current, day(todayFor(request), true));
     }
@@ -167,6 +170,12 @@ async function showSend(env: Env, user: User, today: string, eventId: string, no
     surprises: surprisesIn(ready.plan, ready.matches, recent),
     handOver: full ? await listRoutines(token) : null,
   });
+}
+
+/** Open to everyone. Changes nothing, so it needs no sign-in or same-origin check. */
+async function showDemo(env: Env, request: Request, user: User | null): Promise<Response> {
+  const form = request.method === "POST" ? await readForm(request) : new URLSearchParams();
+  return demoPage(env, user, demo(todayFor(request), (form.get("text") ?? DEMO_A).slice(0, MAX_TYPED), form.get("done") === "1"));
 }
 
 const TYPED = "typed", MAX_TYPED = 5_000;

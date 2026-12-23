@@ -14,6 +14,7 @@ An independent companion app, not made or endorsed by Hevy or intervals.icu. Bei
 - [x] Read planned sessions from the calendar
 - [x] Match exercise names to Hevy's
 - [x] Preview, approve and send to an "Up next" routine
+- [x] A demo that needs no account
 - [x] Try it with an example session, without an intervals.icu account
 - [x] Auto-sync: refill when a session is logged, missed or changed
 

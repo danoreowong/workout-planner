@@ -1,6 +1,5 @@
 import type { PlannedExercise } from "./plan";
 
-
 // Suggests which Hevy exercise a name in a plan means. The person always confirms: this only decides what is offered first.
 
 export type Template = { id: string; title: string; type: string };
@@ -42,12 +41,12 @@ export function kindOf(exercise: PlannedExercise): Kind {
 }
 export const canHold = (template: Template, kind: Kind) => HOLDS[kind].includes(template.type);
 
-// Applied in order to lower-case text with punctuation already turned into spaces.
+// Applied in order to lower-case text with punctuation already turned into spaces, one name per line. None may match across lines.
 const SAME: [RegExp, string][] = [
   [/\b(?:ohp|military press|strict press)\b/g, "overhead press"], [/\bs(?:ingle )?l(?:eg)? rdls?\b/g, "single leg romanian deadlift"], [/\brdls?\b/g, "romanian deadlift"],
   [/\bbss\b/g, "bulgarian split squat"], [/\bdbs?\b/g, "dumbbell"], [/\bbb\b/g, "barbell"], [/\bkbs?\b/g, "kettlebell"],
   [/\b(?:1|one) (arm|leg)(?:ed)?\b/g, "single $1"], [/\bsingle (arm|leg)ed\b/g, "single $1"],
-  [/\bpress ups?\b/g, "pushup"], [/\b(pull|push|chin|sit|step|muscle) ?ups?\b/g, "$1up"], [/^curls?$/, "bicep curl"], [/\bpull downs?\b/g, "pulldown"], [/\bpush downs?\b/g, "pushdown"],
+  [/\bpress ups?\b/g, "pushup"], [/\b(pull|push|chin|sit|step|muscle) ?ups?\b/g, "$1up"], [/^curls?$/gm, "bicep curl"], [/\bpull downs?\b/g, "pulldown"], [/\bpush downs?\b/g, "pushdown"],
   [/\bback squats?\b/g, "squat barbell"], [/\bnordics?\b(?! ham)/g, "nordic hamstring curl"], [/\bskull ?crushers?\b/g, "skullcrusher"],
   [/\bbench\b(?! press| dip)/g, "bench press"], [/\bfarmer s?\b/g, "farmers "], [/\bcarr(?:y|ies)\b/g, "walk"], [/\btrap bar\b/g, "trapbar"], [/\bsmith( machine)?\b/g, "smith"],
 ];
@@ -55,17 +54,24 @@ const EQUIPMENT = new Set(["barbell", "dumbbell", "kettlebell", "cable", "machin
 // Offered first when the plan doesn't say what equipment to use.
 const USUAL: Record<string, number> = { barbell: 0.06, dumbbell: 0.05, weighted: 0.05, cable: 0.04, machine: 0.03 };
 
+const SKIP = new Set(["and", "the", "with", "a", "to"]);
+
 type Words = { base: Set<string>; equipment: Set<string> };
-function words(text: string): Words {
-  let plain = text.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** All names go through the replacements as one text: doing Hevy's 500 or so one by one used most of the free plan's processing time. */
+function words(names: string[]): Words[] {
+  let plain = names.map(name => name.replaceAll("\n", " ")).join("\n").toLowerCase();
+  plain = /[^\x00-\x7f]/.test(plain) ? plain.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}\n]+/gu, " ") : plain.replace(/[^a-z0-9\n]+/g, " ");
+  plain = plain.replace(/^ | $/gm, "");
   for (const [pattern, meaning] of SAME) plain = plain.replace(pattern, meaning);
-  const base = new Set<string>(), equipment = new Set<string>();
-  for (const word of plain.split(/\s+/)) {
-    const one = word.length > 3 && !word.endsWith("ss") ? word.replace(/s$/, "") : word;
-    if (["and", "the", "with", "a", "to"].includes(one) || !one) continue;
-    (EQUIPMENT.has(one) ? equipment : base).add(one);
-  }
-  return { base, equipment };
+  return plain.split("\n").map(line => {
+    const base = new Set<string>(), equipment = new Set<string>();
+    for (const word of line.split(" ")) {
+      const one = word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word;
+      if (!one || SKIP.has(one)) continue;
+      (EQUIPMENT.has(one) ? equipment : base).add(one);
+    }
+    return { base, equipment };
+  });
 }
 
 export type Suggestion = { options: Template[]; sure: boolean };
@@ -101,10 +107,12 @@ function correct(wanted: Words, vocabulary: ReadonlySet<string>): boolean {
 
 /** Best first, and `sure` when the top one says the same thing as the name, give or take a word. `used` holds the exercises in the person's own recent workouts, which are the likeliest meaning. */
 export function suggest(names: { name: string; kind: Kind }[], templates: Template[], used: { has(id: string): boolean }, limit = 6): Suggestion[] {
-  const known = templates.map(template => ({ template, ...words(template.title) }));
-  const vocabulary = new Set([...EQUIPMENT, ...known.flatMap(({ base }) => [...base])]);
-  return names.map(({ name, kind }) => {
-    const wanted = words(name), corrected = correct(wanted, vocabulary);
+  const read = words(templates.map(({ title }) => title)), known = templates.map((template, i) => ({ template, ...read[i] }));
+  const vocabulary = new Set(EQUIPMENT);
+  for (const { base } of read) for (const word of base) vocabulary.add(word);
+  const asked = words(names.map(({ name }) => name));
+  return names.map(({ kind }, i) => {
+    const wanted = asked[i], corrected = correct(wanted, vocabulary);
     const found: { template: Template; score: number; covered: boolean }[] = [];
     for (const { template, base, equipment } of known) {
       if (!canHold(template, kind)) continue;
@@ -124,7 +132,7 @@ export function suggest(names: { name: string; kind: Kind }[], templates: Templa
       found.push({ template, score, covered: !corrected && shared === wanted.base.size && base.size - shared <= 1 &&
         base.has("single") === wanted.base.has("single") && [...wanted.equipment].every(word => equipment.has(word)) });
     }
-    found.sort((a, b) => b.score - a.score || a.template.title.localeCompare(b.template.title));
+    found.sort((a, b) => b.score - a.score || (a.template.title < b.template.title ? -1 : 1));
     const best = found[0];
     const options = found.slice(0, limit).filter(({ score }) => score > 0.35 && score > best.score / 2).map(({ template }) => template);
     return { options, sure: options.length > 0 && best.covered };
