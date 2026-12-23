@@ -1,3 +1,4 @@
+import { env as settings } from "cloudflare:workers";
 import { CSS_PATH, FONT_PATH, LOGO_PATH, SCRIPT_PATH } from "./assets";
 import type { Demo } from "./demo";
 import type { Editor, Refusal, Row } from "./editor";
@@ -33,6 +34,9 @@ const SETTINGS: Nav = { href: "/settings", label: "Settings" }, SESSIONS: Nav = 
 /** Floats over the page until it's dismissed, or for a few seconds if it's only good news. Without scripts it sits above the page instead. */
 const banner = (words: string, brief: boolean) => `<div class="notice"${brief ? " data-brief" : ""}><p>${words}</p><button type="button" aria-label="Dismiss"><span aria-hidden="true">×</span></button></div>`;
 
+/** By email if there's an address, which the privacy notice shows anyway. */
+const feedbackLink = () => settings.CONTACT_EMAIL ? `mailto:${escape(settings.CONTACT_EMAIL)}?subject=Workout%20Planner%20feedback` : `${REPO}/issues`;
+
 function page(title: string, main: string, status = 200, nav?: Nav, notice = ""): Response {
   return new Response(`<!doctype html>
 <html lang="en-GB">
@@ -48,12 +52,12 @@ function page(title: string, main: string, status = 200, nav?: Nav, notice = "")
 </head>
 <body>
 <div id="notices" role="status">${notice}</div>
-<header><a class="brand" href="/"><img src="${LOGO_PATH}" alt="" width="40" height="40">Workout Planner</a>${nav ? `<a href="${nav.href}">${nav.label}</a>` : ""}</header>
+<header><a class="brand" href="/"><img src="${LOGO_PATH}" alt="" width="40" height="40">Workout Planner <span>Beta</span></a>${nav ? `<a href="${nav.href}">${nav.label}</a>` : ""}</header>
 <main>
 ${main}
 </main>
 <footer>
-<p><a href="/privacy">Privacy notice</a> <a href="${REPO}">Source code on GitHub</a></p>
+<p><a href="${feedbackLink()}">Send feedback</a> <a href="/privacy">Privacy notice</a> <a href="${REPO}">Source code on GitHub</a></p>
 <p>An independent app. Hevy and intervals.icu didn't make it and don't endorse it.</p>
 </footer>
 </body>
@@ -456,6 +460,7 @@ export function privacyPage(env: Env): Response {
     ["Whether auto-sync is on, when it last ran and whether it's waiting for you", "You", "To sync the way you chose"],
     ["Your time zone, estimated from your internet connection. Stored only if you use auto-sync", "Cloudflare", "To know when your day starts"],
     ["Your internet (IP) address", "Your browser", "To slow down anyone sending far too many requests before they sign in. Counted for a minute by Cloudflare, not stored by the app"],
+    ["Your email address and what you write, if you send feedback", "You", "To reply, and to fix what's wrong. Kept in an email inbox, not in the app"],
     ["The country you're visiting from", "Cloudflare", "To show the demo and example in kg or lb. Not stored"],
   ];
   return page("Privacy notice – Workout Planner", `<article>
@@ -466,19 +471,19 @@ export function privacyPage(env: Env): Response {
 <table><thead><tr><th scope="col">Data</th><th scope="col">From</th><th scope="col">Why</th></tr></thead><tbody>
 ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("\n")}
 </tbody></table>
-<p>When you connect, Hevy also sends your username and profile picture, and intervals.icu sends your name. The app doesn't use or store them. It never receives your email address, passwords or payment details, and it doesn't collect your rides or your health and wellness data.</p>
+<p>When you connect, Hevy also sends your username and profile picture, and intervals.icu sends your name. The app doesn't use or store them. It never receives your passwords or payment details, or your email address unless you send feedback, and it doesn't collect your rides or your health and wellness data.</p>
 <h2>How it is used</h2>
 <p>Only to run the sync you asked for. The legal basis is that processing is necessary to provide the service you requested (UK GDPR Article 6(1)(b)).</p>
-<ul><li>No advertising, profiling or selling of data.</li><li>Your data is not used to train AI models, and it is not sent to any AI service.</li><li>The app only changes routines it created or that you chose to hand over, and only after you approve a session or turn on auto-sync.</li></ul>
+<ul><li>No advertising, profiling or selling of data.</li><li>What the app holds about you is not used to train AI models, and it is not sent to any AI service.</li><li>The app only changes routines it created or that you chose to hand over, and only after you approve a session or turn on auto-sync.</li></ul>
 <h2>Who processes it</h2>
-<ul><li><b>Cloudflare</b> hosts the app and its database. Data may be processed in Cloudflare data centres outside the UK.</li><li><b>Hevy</b> and <b>intervals.icu</b>, which you connect yourself, under their own privacy policies.</li></ul>
+<ul><li><b>Cloudflare</b> hosts the app and its database. Data may be processed in Cloudflare data centres outside the UK.</li><li><b>Hevy</b> and <b>intervals.icu</b>, which you connect yourself, under their own privacy policies.</li><li><b>Google</b> hosts the inbox that feedback goes to.</li></ul>
 <p>No one else receives your data.</p>
 <h2>Cookies</h2>
 <p>One cookie keeps you signed in for up to 30 days. Another protects each sign-in and lasts up to 10 minutes. There are no tracking cookies.</p>
 <h2>Security</h2>
 <p>Tokens are encrypted at rest and used only on the server, never in your browser. All traffic uses HTTPS.</p>
 <h2>How long it is kept</h2>
-<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>When you end access in Hevy's own settings, the Hevy tokens are deleted as soon as Hevy turns the app away, and the rest 30 days after your last visit unless you connect again.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
+<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>When you end access in Hevy's own settings, the Hevy tokens are deleted as soon as Hevy turns the app away, and the rest 30 days after your last visit unless you connect again.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Emails you send are deleted when they're no longer needed, or when you ask.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
 <h2>Your rights</h2>
 <p>You can ask to see, correct or delete your data, object to its use, or take a copy. You can end access at any time by deleting your account here, or in your Hevy or intervals.icu settings. To make a request, ${contact}. You can also complain to the Information Commissioner's Office at <a href="https://ico.org.uk">ico.org.uk</a>.</p>
 <h2>Children</h2>

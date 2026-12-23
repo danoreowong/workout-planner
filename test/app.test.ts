@@ -268,6 +268,14 @@ describe("clean-up and page safety", () => {
     await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
     expect((await new Browser().send("/privacy")).text).toContain('href="mailto:hello@planner.test"');
   });
+  it("says it's a beta and offers a way to send feedback on every page, even when something has gone wrong", async () => {
+    for (const path of ["/", "/demo", "/privacy", "/plan-with-ai", "/nothing-here"]) {
+      const { text } = await new Browser().send(path);
+      expect(text, path).toContain("<span>Beta</span>"); expect(text, path).toContain('<a href="https://github.com/danoreowong/workout-planner/issues">Send feedback</a>');
+    }
+    await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
+    expect((await new Browser().send("/")).text).toContain('<a href="mailto:hello@planner.test?subject=Workout%20Planner%20feedback">Send feedback</a>');
+  });
   it("removes expired sessions and accounts unused for a year", async () => {
     const b = new Browser(); await b.connect("hevy");
     const db = await mf.getD1Database("DB"), old = Date.now() - 366 * 86_400_000;
