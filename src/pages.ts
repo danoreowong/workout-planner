@@ -339,7 +339,7 @@ const exerciseList = (plan: Plan, matches: Matches, rest = false) => plan.exerci
   return `<li><b>${escape(match?.title ?? exercise.name)}</b><br>${escape(describeSets(exercise))}${rest ? `, ${minutes(exercise.restSeconds ?? DEFAULT_REST)} rest` : ""}${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}</li>`;
 }).join("")}</ul>${rest && plan.exercises.some(({ restSeconds }) => restSeconds === null) ? `<p>Rest is ${minutes(DEFAULT_REST)} unless your plan says otherwise, such as “rest 3 min”.</p>` : ""}` : "";
 
-export function demoPage(env: Env, user: User | null, { days, text, session, plan, matches, toAsk, done }: Demo): Response {
+export function demoPage(env: Env, user: User | null, { days, text, session, plan, matches, toAsk, done, unit }: Demo): Response {
   const when = (date: string) => day(date, true), next = days[2];
   const state = (i: number, gym: boolean) => !gym ? "" : i === 0 ? (done ? "Done" : "In Hevy now") : done ? "In Hevy now" : "Next";
   return page("Demo – Workout Planner", `<h1>See how it works</h1>
@@ -349,7 +349,7 @@ export function demoPage(env: Env, user: User | null, { days, text, session, pla
 ${done ? "" : `<form method="post" action="/demo#result">
 <label for="text">Strength A, as you'd write it on your calendar</label>
 <textarea id="text" name="text" rows="8" maxlength="5000" spellcheck="false">${escape(text)}</textarea>
-<p>Change a weight, add an exercise, or delete a “kg” to see what happens.</p>
+<p>Change a weight, add an exercise, or delete a “${unit}” to see what happens.</p>
 <button class="quiet">Read my changes</button></form>`}</div></section>
 <section class="split" id="result"><h2>2. It's ready in Hevy</h2><div>
 <h3>${escape(sessionTitle(session))}</h3>
@@ -403,7 +403,7 @@ export function privacyPage(env: Env): Response {
   const email = env.CONTACT_EMAIL && escape(env.CONTACT_EMAIL);
   const contact = email ? `<a href="mailto:${email}">${email}</a>` : `<a href="${REPO}/issues">open an issue on GitHub</a> (it's public, so leave out anything private)`;
   const rows = [
-    ["Hevy user ID and unit preference (kg or lb)", "Hevy", "To identify your account and show weights in your units"],
+    ["Hevy user ID", "Hevy", "To identify your account"],
     ["Hevy access and refresh tokens", "Hevy", "To create and update routines for you"],
     ["intervals.icu athlete ID and access token", "intervals.icu", "To read your planned gym sessions and to be told when they change"],
     ["Planned gym sessions for the next 14 days: name, date, duration, description", "intervals.icu", "To fill your “Up next” routines. The app stores each session's ID and date and a fingerprint (hash) of its description, not the text"],
@@ -414,8 +414,9 @@ export function privacyPage(env: Env): Response {
     ["ID of the routine the app fills, and a fingerprint (hash) of what it last wrote there", "Hevy", "To update the right routine, never touch any others, and notice if you've changed it"],
     ["ID and date of each planned session you've done", "Hevy and intervals.icu", "To move on to your next session. Deleted 30 days after the session"],
     ["Whether auto-sync is on, when it last ran and whether it's waiting for you", "You", "To sync the way you chose"],
-    ["Your time zone, estimated from your internet connection when you turn auto-sync on or off", "Cloudflare", "To know when your day starts"],
+    ["Your time zone, estimated from your internet connection. Stored only if you use auto-sync", "Cloudflare", "To know when your day starts"],
     ["Your internet (IP) address", "Your browser", "To slow down anyone sending far too many requests before they sign in. Counted for a minute by Cloudflare, not stored by the app"],
+    ["The country you're visiting from", "Cloudflare", "To show the demo and example in kg or lb. Not stored"],
   ];
   return page("Privacy notice – Workout Planner", `<article>
 <h1>Privacy notice</h1>

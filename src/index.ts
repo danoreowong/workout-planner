@@ -1,7 +1,7 @@
 import { readAccount } from "./account";
 import { asset } from "./assets";
-import { demo, DEMO_A } from "./demo";
-import { EXAMPLE } from "./guide";
+import { demo } from "./demo";
+import { EXAMPLE, EXAMPLE_LB } from "./guide";
 import { assistantPage, demoPage, settingsPage, tryPage, trySentPage } from "./pages";
 import { randomToken, sameSecret, sha256 } from "./crypto";
 import { lazily, openEditor, readChanges, type Changes, type Editor } from "./editor";
@@ -12,7 +12,7 @@ import { listRoutines, readRoutine, readSlot, sendRoutine, type Outcome } from "
 import { prepare, upcoming } from "./session";
 import { recentWork, type PlannedSession, type Recent } from "./sources";
 import { accessToken, cleanUp, deleteUser, endSession, forgetMatch, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
-import { dayIn, noteDone, runDue, setAuto, settle, syncIfDue, syncNow } from "./sync";
+import { DAY_STARTS, dayIn, noteDone, runDue, setAuto, settle, setTimeZone, syncIfDue, syncNow } from "./sync";
 import { webhook } from "./webhooks";
 import { accessEndedPage, homePage, messagePage, privacyPage, sessionsPage, type Notice, type SessionState } from "./pages";
 
@@ -63,7 +63,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const current = await user();
       if (!current) return pathname === "/try" ? redirect("/demo") : goHome("sign_in_first");
       if (pathname === "/settings") return settingsPage(env, current, (await readAccount(env, current.id)).matches, searchParams.get("notice"));
-      return pathname === "/try" ? tryIt(env, current, todayFor(request), null) : trySentPage(env, current, day(todayFor(request), true));
+      return pathname === "/try" ? tryIt(env, current, request, null) : trySentPage(env, current, day(todayFor(request), true));
     }
     if (pathname === "/privacy") return privacyPage(env);
     if (pathname === "/plan-with-ai") return assistantPage();
@@ -71,7 +71,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const current = await user();
       if (!current) return goHome("sign_in_first");
       if (!current.connected.includes("intervals")) return redirect("/");
-      return sessions(env, current, todayFor(request), searchParams, null);
+      return sessions(env, current, request, searchParams, null);
     }
     const file = asset(new URL(request.url));
     if (file) return file;
@@ -95,8 +95,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       await endSession(env, session);
       return goHome("signed_out", [clear(SESSION)]);
     }
-    if (pathname === "/try") return tryIt(env, current, todayFor(request), await readForm(request));
-    if (pathname === "/sessions") return sessions(env, current, todayFor(request), new URLSearchParams(), await readForm(request));
+    if (pathname === "/try") return tryIt(env, current, request, await readForm(request));
+    if (pathname === "/sessions") return sessions(env, current, request, new URLSearchParams(), await readForm(request));
     if (pathname === "/matches/forget") {
       const form = await readForm(request);
       await forgetMatch(env, current.id, form.get("key") ?? "", form.get("kind") ?? "");
@@ -105,8 +105,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (pathname === "/auto-sync") {
       const on = (await readForm(request)).get("on") === "1";
       if (on && !(autoReady(env) && (await readSlot(env, current.id))?.routineId)) return redirect("/sessions?notice=send_first");
-      await setAuto(env, current.id, on, zoneOf(request));
-      if (on) await syncIfDue(env, current.id);
+      await setAuto(env, current.id, on, zoneOf(request) ?? "UTC");
+      if (on) await syncIfDue(env, current.id, true);
       return redirect(`/sessions?notice=${on ? "auto_on" : "auto_off"}`);
     }
     if (pathname === "/sync") {
@@ -115,7 +115,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     await revoke(env, current);
     if (pathname === "/disconnect/intervals") {
-      await setAuto(env, current.id, false, zoneOf(request));
+      await setAuto(env, current.id, false, zoneOf(request) ?? "UTC");
       await removeConnection(env, current.id, "intervals");
       return goHome("intervals_disconnected");
     }
@@ -136,9 +136,12 @@ async function tooMany(env: Env, request: Request, user: User | null): Promise<R
 }
 
 /** Every planned session, with one of them open to check, change and send. A submitted form is applied first and the result shown in the same reply. */
-async function sessions(env: Env, user: User, today: string, params: URLSearchParams, form: URLSearchParams | null): Promise<Response> {
+async function sessions(env: Env, user: User, request: Request, params: URLSearchParams, form: URLSearchParams | null): Promise<Response> {
   const account = await readAccount(env, user.id), token = await account.token("hevy"), templates = lazily(token);
   let { matches, slot, sync } = account;
+  // The same day as auto-sync's, so a session done late at night doesn't vanish at midnight.
+  const zone = zoneOf(request), today = dayIn(zone ?? sync.timeZone ?? "UTC", Date.now() - DAY_STARTS);
+  if (sync.auto && zone && zone !== sync.timeZone) await setTimeZone(env, user.id, zone);
   const routineNow = () => slot?.routineId ? readRoutine(token, slot.routineId) : null;
   let [planned, { recent, workouts }, current] = await Promise.all([upcoming(account, today), recentWork(token), routineNow()]);
   const done = await noteDone(env, user.id, slot, workouts, account.done);
@@ -234,10 +237,10 @@ async function sendNow(env: Env, user: User, token: string, session: PlannedSess
 const TYPED = "typed", MAX_TYPED = 5_000, MAX_TEXT = 20_000;
 
 /** The same screen for a session written here, for anyone without an intervals.icu account. The text travels in the form each time and is never stored. */
-async function tryIt(env: Env, user: User, today: string, form: URLSearchParams | null): Promise<Response> {
+async function tryIt(env: Env, user: User, request: Request, form: URLSearchParams | null): Promise<Response> {
   const account = await readAccount(env, user.id), { matches, slot } = account, token = await account.token("hevy"), templates = lazily(token);
   const [{ recent }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
-  const session: PlannedSession = { id: TYPED, name: "Example session", date: today, minutes: null, description: (form?.get("text") ?? EXAMPLE).slice(0, MAX_TYPED), typed: true };
+  const session: PlannedSession = { id: TYPED, name: "Example session", date: todayFor(request), minutes: null, description: (form?.get("text") ?? (unitOf(request) === "lb" ? EXAMPLE_LB : EXAMPLE)).slice(0, MAX_TYPED), typed: true };
   const applied = form?.has("do") || form?.has("change") ? await apply(env, user, token, session, matches, recent, templates, form, async () => {}) : null;
   if (applied?.done) return redirect("/try/sent");
   const editor = applied?.editor ?? await openEditor(session, matches, recent, templates, null), notice = applied?.notice ?? null;
@@ -253,16 +256,19 @@ const autoReady = (env: Env) => Boolean(env.INTERVALS_WEBHOOK_SECRET);
 /** Open to everyone, and changes nothing. */
 async function showDemo(env: Env, request: Request, user: User | null): Promise<Response> {
   const form = request.method === "POST" ? await readForm(request) : new URLSearchParams();
-  return demoPage(env, user, demo(todayFor(request), (form.get("text") ?? DEMO_A).slice(0, MAX_TYPED), form.get("done") === "1"));
+  return demoPage(env, user, demo(todayFor(request), form.get("text")?.slice(0, MAX_TYPED) ?? null, form.get("done") === "1", unitOf(request)));
 }
 
-/** The time zone Cloudflare works out for the request. Stored only when auto-sync is turned on or off. */
-function zoneOf(request: Request): string {
+/** Only for the made-up sessions. A real one says which it means. */
+const unitOf = (request: Request) => request.cf?.country === "US" ? "lb" : "kg";
+
+/** The time zone Cloudflare works out for the request. Stored only for people with auto-sync set up. */
+function zoneOf(request: Request): string | null {
   const zone = request.cf?.timezone;
   try { if (typeof zone === "string") { dayIn(zone); return zone; } } catch {}
-  return "UTC";
+  return null;
 }
-const todayFor = (request: Request) => dayIn(zoneOf(request));
+const todayFor = (request: Request) => dayIn(zoneOf(request) ?? "UTC");
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   if (Number(request.headers.get("Content-Length") ?? Infinity) > 64 * 1024) throw new Error("form too large");

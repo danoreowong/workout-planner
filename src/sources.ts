@@ -20,7 +20,7 @@ export async function exercises(token: string): Promise<Template[]> {
 /** The heaviest set and most reps the last time each exercise was done. */
 export type Recent = Map<string, { kg: number; reps: number }>;
 
-export type LoggedWorkout = { routineId: string | null; startedAt: number };
+export type LoggedWorkout = { routineId: string | null; startedAt: number; savedAt: number };
 
 /** The last 10 workouts, newest first. Without them there are only fewer suggestions, warnings and ticks. */
 export async function recentWork(token: string): Promise<{ recent: Recent; workouts: LoggedWorkout[] }> {
@@ -33,7 +33,8 @@ export async function recentWork(token: string): Promise<{ recent: Recent; worko
     const known = recent.get(id);
     if (!known || !(known.kg || known.reps)) recent.set(id, { kg: Math.max(0, ...sets.map(set => Number(set.weight_kg) || 0)), reps: Math.max(0, ...sets.map(set => Number(set.reps) || 0)) });
   }
-  return { recent, workouts: logged.map(({ routine_id, start_time }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: Date.parse(String(start_time)) || 0 })) };
+  const at = (time: unknown) => Date.parse(String(time)) || 0;
+  return { recent, workouts: logged.map(({ routine_id, start_time, end_time, created_at }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: at(start_time), savedAt: at(created_at) || at(end_time) })) };
 }
 
 /** `original` is the calendar's own text when the person changed the session here. */

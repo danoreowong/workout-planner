@@ -13,7 +13,7 @@ export async function readAccount(env: Env, userId: string): Promise<Account> {
     "SELECT provider, access_token, refresh_token, expires_at, refreshing_until FROM connections WHERE user_id = ?",
     "SELECT name_key, kind, template_id, title FROM matches WHERE user_id = ? ORDER BY name_key, kind",
     `SELECT ${SLOT_COLUMNS} FROM slots WHERE user_id = ? AND position = 1`,
-    "SELECT auto, synced_at, held, due_at FROM sync WHERE user_id = ?",
+    "SELECT auto, synced_at, held, due_at, time_zone FROM sync WHERE user_id = ?",
     "SELECT event_id, source_hash, text FROM edits WHERE user_id = ?",
     "SELECT event_id FROM done WHERE user_id = ?",
   ].map(sql => env.DB.prepare(sql).bind(userId)));

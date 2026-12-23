@@ -35,12 +35,13 @@ afterEach(() => mf.dispose());
 
 class Browser {
   cookies = new Map<string, string>();
+  constructor(readonly cf = { country: "GB", timezone: "Europe/London" }) {}
   async send(path: string, init: { method?: string; origin?: string; form?: Record<string, string | string[]> } = {}) {
     const headers: Record<string, string> = { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") };
     if (init.origin) headers.Origin = init.origin;
     const body = init.form && new URLSearchParams(Object.entries(init.form).flatMap(([name, value]) => [value].flat().map(v => [name, v]))).toString();
     if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
-    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, body, redirect: "manual" });
+    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, body, redirect: "manual", cf: this.cf } as any);
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = line.match(/^([^=]+)=([^;]*)/)!;
       if (line.includes("Max-Age=0")) this.cookies.delete(name); else this.cookies.set(name, value);
@@ -626,6 +627,37 @@ describe("auto-sync", () => {
     expect((await b.send("/sessions")).text).not.toContain("Turn on auto-sync");
     expect((await fromIntervals({}, "")).status).toBe(401);
   });
+  it("gives Hevy a few minutes after a workout before putting the next session in", async () => {
+    const { hevy, b } = await auto(), saved = Date.now();
+    hevy.workouts = [{ ...done("routine-1"), created_at: new Date(saved).toISOString() }];
+    await fromHevy(); for (let i = 0; i < 100 && ((await state()).busy_until !== null || (await state()).due_at < saved + 60_000); i++) await new Promise(r => setTimeout(r, 10));
+    expect(hevy.writes).toEqual([]);
+    const { due_at, attempts, held } = await state(); expect(due_at).toBe(saved + 180_000); expect([attempts, held]).toEqual([0, null]);
+    const page = (await b.send("/sessions")).text; expect(page).toContain("<strong>Strength A</strong> is done"); expect(page).toContain("A sync is waiting to run");
+    await tick(); expect(hevy.writes).toEqual([]); // Not due yet.
+    // Hevy saves what was lifted back to the routine. After that, the next session takes its place.
+    hevy.routines[0].exercises[0].notes = "changed by Hevy";
+    hevy.workouts = [{ ...done("routine-1"), created_at: new Date(saved - 200_000).toISOString() }];
+    await (await mf.getD1Database("DB")).prepare("UPDATE sync SET due_at = 1").run(); await tick();
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]); expect(hevy.routines[0].title).toContain("Strength B");
+  });
+  it("doesn't make someone wait who asks for a sync, or for a workout that had nothing to do with it", async () => {
+    const { hevy, b } = await auto(), now = new Date().toISOString();
+    hevy.workouts = [{ ...done("another-routine"), created_at: now }]; hevy.events = [tuesday("- Squat 105 kg 3×5"), friday];
+    await fromIntervals(); await settled(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+    hevy.workouts = [{ ...done("routine-1"), created_at: now }];
+    await b.post("/sync"); expect(hevy.writes).toHaveLength(2); expect(hevy.routines[0].title).toContain("Strength B");
+  });
+  it("follows someone who travels, and starts their day at 3am like auto-sync does", async () => {
+    const { b } = await auto(), zone = async () => (await rows("SELECT time_zone FROM sync"))[0].time_zone;
+    expect(await zone()).toBe("Europe/London");
+    const abroad = new Browser({ country: "JP", timezone: "Asia/Tokyo" }); abroad.cookies = b.cookies; calls = [];
+    await abroad.send("/sessions"); expect(await zone()).toBe("Asia/Tokyo");
+    const asked = new URL(calls.find(({ url }) => url.includes("/events"))!.url).searchParams.get("oldest");
+    expect(asked).toBe(new Date(Date.now() + (9 - 3) * 3_600_000).toISOString().slice(0, 10)); // Japan is 9 hours ahead all year.
+    const unknown = new Browser({ country: "GB", timezone: "Not/A zone" }); unknown.cookies = b.cookies;
+    await unknown.send("/sessions"); expect(await zone()).toBe("Asia/Tokyo");
+  });
   it("isn't held up by someone whose sync keeps failing, and gives up on a sync that never gets to finish", async () => {
     const { hevy } = await auto(), db = await mf.getD1Database("DB"), me = (await rows("SELECT id FROM users"))[0].id;
     // Two people whose last try was cut off partway, due before everyone else.
@@ -889,6 +921,12 @@ describe("the demo", () => {
     const next = (await new Browser().post("/demo", ORIGIN, { done: "1" })).text;
     expect(next).toMatch(/<h3>Strength B – /); expect(next).toContain("Dumbbell Row"); expect(next).not.toContain("you'd choose what"); expect(next).toContain("Start again");
     expect(calls).toEqual([]); expect(await rows("SELECT id FROM users UNION ALL SELECT user_id FROM matches")).toEqual([]);
+  });
+  it("uses pounds in the US, in the demo and the example", async () => {
+    hevyAccount([]); const b = new Browser({ country: "US", timezone: "America/Chicago" }), page = (await b.send("/demo")).text;
+    expect(page).toContain("3 sets of 5 at 225 lb"); expect(page).toContain("delete a “lb”"); expect(page).not.toMatch(/\d kg/);
+    expect((await b.post("/demo", ORIGIN, { done: "1" })).text).toContain("2 sets of 3 at 275 lb");
+    await b.connect("hevy"); const example = (await b.send("/try")).text; expect(example).toContain("Romanian deadlift 175 lb"); expect(example).not.toMatch(/\d kg/);
   });
   it("reads what's typed, points out problems and escapes it", async () => {
     const page = (await new Browser().post("/demo", ORIGIN, { text: "- Bench 60 3×5\n- Zercher <b>thing</b> 40 kg 3×5\n- RDL 80 kg 3×8" })).text;
