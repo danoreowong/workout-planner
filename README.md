@@ -35,6 +35,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/sync.ts` | Auto-sync: who is due, which session is next, and when to wait for the person |
 | `src/webhooks.ts` | Checks messages from Hevy and intervals.icu and marks who is due |
 | `src/store.ts` | Accounts, sessions, connections, matches and Hevy token renewal in D1 |
+| `src/count.ts` | Counts what's used, never who by |
 | `src/account.ts` | Everything stored for one person, read in one trip |
 | `src/plan.ts` | Reads the text of a planned session into exercises and sets |
 | `src/sources.ts` | Reads the calendar, Hevy's exercises and recent workouts |
@@ -76,6 +77,17 @@ To sign in for real, put your own OAuth app details in `.dev.vars`.
 4. For auto-sync, set the webhook addresses to `/webhooks/hevy` in your Hevy app and `/webhooks/intervals` in your intervals.icu app, with the `CALENDAR_UPDATED` event.
 
 Running your own copy? Change `APP_ORIGIN`, `CONTACT_EMAIL` and the `database_id` in `wrangler.jsonc`.
+
+## See how it's used
+
+What happened, by day, for the last three months. Run it against Cloudflare's [Analytics Engine SQL API](https://developers.cloudflare.com/analytics/analytics-engine/sql-api/):
+
+```sql
+SELECT toStartOfInterval(timestamp, INTERVAL '1' DAY) AS day, blob1 AS what, SUM(_sample_interval) AS times
+FROM workout_planner GROUP BY day, what ORDER BY day DESC, times DESC
+```
+
+`joined` less `left` is roughly how many people have an account. Don't work out totals from the database: it holds what people's Hevy accounts sent, and Hevy's [developer terms](https://developers.hevy.com/terms) (6d) rule out statistics made from that.
 
 ## Licence
 

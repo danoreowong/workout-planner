@@ -1,5 +1,6 @@
 import { readAccount } from "./account";
 import { asset } from "./assets";
+import { count, countVisit } from "./count";
 import { demo } from "./demo";
 import { EXAMPLE, EXAMPLE_LB } from "./guide";
 import { assistantPage, demoPage, settingsPage, tryPage, trySentPage } from "./pages";
@@ -51,13 +52,16 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   if (pathname === "/demo" && ["GET", "HEAD", "POST"].includes(request.method)) {
     if (request.method === "POST" && !ours) return blocked();
     const current = await user();
+    countVisit(env, request, "demo");
     return (request.method === "POST" && await tooMany(env, request, current)) || showDemo(env, request, current);
   }
 
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") {
       const current = await user();
-      return current?.connected.includes("intervals") ? redirect("/sessions") : homePage(env, current, searchParams.get("notice"));
+      if (current?.connected.includes("intervals")) return redirect("/sessions");
+      if (!current && !searchParams.has("notice")) countVisit(env, request, "home");
+      return homePage(env, current, searchParams.get("notice"));
     }
     if (pathname === "/settings" || pathname === "/try" || pathname === "/try/sent") {
       const current = await user();
@@ -85,7 +89,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (!isReady(env, provider)) return messagePage("Not open yet", "This sign-in isn't set up yet. Check back soon.", 503);
       const current = provider === "intervals" ? await user() : null;
       if (provider === "intervals" && !current) return goHome("sign_in_first");
-      return auth[2] ? await tooMany(env, request, current) ?? finishAuth(env, provider, searchParams, cookies, current) : startAuth(env, provider);
+      if (auth[2]) return await tooMany(env, request, current) ?? finishAuth(env, provider, searchParams, cookies, current);
+      if (provider === "hevy") countVisit(env, request, "hevy_start");
+      return startAuth(env, provider);
     }
   }
 
@@ -110,6 +116,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const on = (await readForm(request)).get("on") === "1";
       if (on && !(autoReady(env) && (await readSlot(env, current.id))?.routineId)) return redirect("/sessions?notice=send_first");
       await setAuto(env, current.id, on, zoneOf(request) ?? "UTC");
+      count(env, on ? "auto_on" : "auto_off");
       if (on) await syncIfDue(env, current.id, true);
       return redirect(`/sessions?notice=${on ? "auto_on" : "auto_off"}`);
     }
@@ -124,6 +131,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       return goHome("intervals_disconnected");
     }
     await deleteUser(env, current.id);
+    count(env, "left");
     return goHome("deleted", [clear(SESSION)]);
   }
 
@@ -231,9 +239,12 @@ async function apply(env: Env, user: User, token: string, session: PlannedSessio
 
 async function sendNow(env: Env, user: User, token: string, session: PlannedSession, routine: HevyRoutine, handOver: string | null): Promise<Outcome | "refused" | "unknown"> {
   try {
-    return await sendRoutine(env, user.id, token, session, routine, { handOver });
+    const outcome = await sendRoutine(env, user.id, token, session, routine, { handOver });
+    if (outcome === "sent") count(env, session.typed ? "example_sent" : "sent");
+    return outcome;
   } catch (error) {
     if (error instanceof AccessEnded) throw error;
+    count(env, "send_failed");
     log("send_failed", { error });
     return error instanceof ProviderError && error.refused ? "refused" : "unknown";
   }
@@ -267,6 +278,7 @@ const autoReady = (env: Env) => Boolean(env.INTERVALS_WEBHOOK_SECRET);
 /** Open to everyone, and changes nothing. */
 async function showDemo(env: Env, request: Request, user: User | null): Promise<Response> {
   const form = request.method === "POST" ? await readForm(request) : new URLSearchParams();
+  if (form.get("done") === "1") count(env, "demo_sent");
   return demoPage(env, user, demo(todayFor(request), form.get("text")?.slice(0, MAX_TYPED) ?? null, form.get("done") === "1", unitOf(request)));
 }
 
@@ -306,11 +318,14 @@ async function finishAuth(env: Env, provider: Provider, params: URLSearchParams,
   }
   if (provider === "intervals") {
     await saveConnection(env, user!.id, provider, grant);
+    count(env, "calendar_done");
     return redirect("/sessions?notice=connected", [done]);
   }
   const before = cookies.get(SESSION);
   if (before) await endSession(env, before); // So a replaced sign-in can't be used again.
-  return goHome("signed_in", [done, cookie(SESSION, await signIn(env, grant), SESSION_DAYS * 86_400)]);
+  const { session, isNew } = await signIn(env, grant);
+  count(env, isNew ? "joined" : "returned");
+  return goHome("signed_in", [done, cookie(SESSION, session, SESSION_DAYS * 86_400)]);
 }
 
 // Our copy is deleted either way, so a failure here is logged and doesn't block the user.

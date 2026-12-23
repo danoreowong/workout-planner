@@ -11,6 +11,7 @@ Public, multi-user Cloudflare Worker that turns planned gym sessions from interv
 - Webhooks only mark someone as due. Never trust or store what a message says: read it again from the service.
 - intervals.icu access is CALENDAR:READ. Never write to it.
 - Hevy developer terms: no combining data across users, no AI training, delete data as soon as a user disconnects. Ask only for scopes in use.
+- Counting use goes through `src/count.ts`, which only takes a word from its own list. Never add an ID, an address or anything from a plan, Hevy or the calendar, and never make statistics from the database (Hevy developer terms, 6d).
 - If what the app stores changes, update the privacy notice in `src/pages.ts` in the same change.
 - Text in a session, exercise or routine name comes from other people's accounts: `escape()` it on every page. `readPlan` must stay quick for any text, because one slow session can use up a whole run.
 - Every page works without scripts. `src/script.ts` only makes it quicker, and the security policy allows no other script, inline or from elsewhere.
