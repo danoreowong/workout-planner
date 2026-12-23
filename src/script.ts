@@ -2,15 +2,25 @@
 // No backticks or ${} in here, because it's all one string.
 export const SCRIPT = String.raw`(() => {
   const find = (selector, within = document) => within.querySelector(selector);
-  const toast = find("#toast");
+  const notices = find("#notices");
   let timer;
-  function say(text) {
+  const clear = () => notices.replaceChildren();
+  // Good news goes by itself, unless someone is reading or about to tap it.
+  function wait() {
     clearTimeout(timer);
-    const line = document.createElement("p");
-    line.textContent = text;
-    toast.replaceChildren(line);
-    timer = setTimeout(() => toast.replaceChildren(), 5000);
+    if (find("[data-brief]", notices)) timer = setTimeout(() => notices.matches(":hover, :focus-within") ? wait() : clear(), 6000);
   }
+  function say(text) {
+    const notice = document.createElement("div"), words = document.createElement("p"), close = document.createElement("button");
+    notice.className = "notice"; words.textContent = text; close.type = "button"; close.ariaLabel = "Dismiss"; close.textContent = "×";
+    notice.append(words, close);
+    notices.replaceChildren(notice);
+    wait();
+  }
+  wait();
+  // So reloading the page doesn't bring the same message back.
+  const here = new URL(location.href);
+  if (here.searchParams.has("notice")) { here.searchParams.delete("notice"); history.replaceState(null, "", here); }
 
   // Swaps in the page the server answered with, and keeps the person where they were.
   function show(next, url, came, row) {
@@ -18,18 +28,14 @@ export const SCRIPT = String.raw`(() => {
     for (const part of ["header", "main", "footer"]) find(part).replaceWith(find(part, next));
     document.title = next.title;
     history.replaceState(null, "", url.pathname + url.search);
-    const notice = find(".notice"), wrong = find("[aria-invalid]"), result = came.hash ? document.getElementById(came.hash.slice(1)) : null;
+    const wrong = find("[aria-invalid]"), about = find('#notices a[href^="#"]', next), result = came.hash ? document.getElementById(came.hash.slice(1)) : null;
     // A box that's wrong says so itself.
-    if (notice && !wrong) {
-      const words = notice.cloneNode(true);
-      find("a", words)?.remove();
-      say(words.textContent.trim());
-      if ("brief" in notice.dataset) notice.remove();
-    }
+    if (wrong) clear(); else notices.replaceChildren(...find("#notices", next).childNodes);
+    wait();
     scrollTo(0, moved ? 0 : from);
     // The exercise just saved stays under the thumb, even if something above it came or went.
     if (before !== undefined && place() !== undefined) scrollBy(0, place() - Math.max(before, 16));
-    const target = wrong?.closest("li") ?? (notice?.isConnected ? find('a[href^="#"]', notice) ? document.getElementById(find("a", notice).hash.slice(1)) : notice : row ? null : result);
+    const target = wrong?.closest("li") ?? (about ? document.getElementById(about.hash.slice(1)) : row ? null : result);
     target?.scrollIntoView({ block: "start" });
     const focus = wrong ? wrong : row && find("#" + row + " summary");
     focus?.focus({ preventScroll: true });
@@ -92,10 +98,12 @@ export const SCRIPT = String.raw`(() => {
   document.addEventListener("focusout", event => { if (event.target.matches?.("[data-exercises]")) setTimeout(() => { if (event.target !== document.activeElement) close(event.target); }, 250); });
   document.addEventListener("focusin", event => { if (event.target.matches?.(".boxes input")) event.target.select(); });
   document.addEventListener("pointerdown", event => {
-    toast.replaceChildren(); // A message never sits on top of the next thing someone wants to tap.
+    if (!event.target.closest?.("#notices") && find("[data-brief]", notices)) clear();
     const option = event.target.closest?.("[role=option]");
     if (option) { event.preventDefault(); choose(option.parentElement.previousElementSibling, option); }
   });
+  // After the tap has done its work: a link has to be there to be followed.
+  notices.addEventListener("click", event => { if (event.target.closest("a, button")) setTimeout(clear); });
   document.addEventListener("keydown", event => {
     const input = event.target;
     if (!input.matches?.("[data-exercises]") || input.ariaExpanded !== "true") return;
