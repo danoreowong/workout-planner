@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { nameKey, suggest, unmatched, type Kind, type Template } from "../src/match";
-import { describeSets } from "../src/pages";
 import { readPlan } from "../src/plan";
 
 // Titles and types as they are in Hevy; the IDs are made up.
@@ -56,8 +55,3 @@ describe("names", () => {
     expect(unmatched(exercises, new Map([["weight:squat", { key: "squat", kind: "weight", templateId: "x", title: "x" }]]))).toEqual([{ name: "Row", kind: "weight" }]);
   });
 });
-
-it.each([
-  ["Squat 112.5 kg 2×3 wu 40×10, 70×5", "warm-up 10 at 40 kg, warm-up 5 at 70 kg, 2 sets of 3 at 112.5 kg"], ["Bench 135 lb 1×5", "1 set of 5 at 135 lb"],
-  ["Row 40 kg 3×8–10", "3 sets of 8 to 10 at 40 kg"], ["Plank 2×45s", "2 sets of 45 s"], ["Plank 1×2 min", "1 set of 2 min"], ["Pull-up 2×AMRAP", "2 sets of as many as possible"],
-])("describes %s", (line, text) => expect(describeSets(readPlan(`- ${line}`).exercises[0])).toBe(text));

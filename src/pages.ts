@@ -1,10 +1,10 @@
-import { CSS_PATH, FONT_PATH, LOGO_PATH } from "./assets";
+import { CSS_PATH, FONT_PATH, LOGO_PATH, SCRIPT_PATH } from "./assets";
 import type { Demo } from "./demo";
-import type { Editor, Row } from "./editor";
+import type { Editor, Refusal, Row } from "./editor";
 import { INSTRUCTIONS } from "./guide";
 import type { Kind, Match, Matches, Suggestion, Template } from "./match";
-import { matchFor } from "./match";
-import type { Plan, PlannedExercise, PlannedSet } from "./plan";
+import { kindOf, matchFor } from "./match";
+import { inUnit, type Fields, type Plan, type PlannedExercise, type PlannedSet } from "./plan";
 import { isReady, type Provider } from "./providers";
 import { day, DEFAULT_REST, sessionTitle, type HevyRoutine, type Session } from "./routine";
 import type { HevyCopy } from "./send";
@@ -40,6 +40,7 @@ function page(title: string, main: string, status = 200, nav?: Nav): Response {
 <meta name="description" content="Keeps your next planned gym session from intervals.icu ready to start in Hevy.">
 <link rel="preload" href="${FONT_PATH}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${CSS_PATH}">
+<script src="${SCRIPT_PATH}" defer></script>
 <link rel="icon" type="image/svg+xml" href="${LOGO_PATH}">
 </head>
 <body>
@@ -51,10 +52,12 @@ ${main}
 <p><a href="/privacy">Privacy notice</a> <a href="${REPO}">Source code on GitHub</a></p>
 <p>An independent app. Hevy and intervals.icu didn't make it and don't endorse it.</p>
 </footer>
+<div id="toast" role="status"></div>
 </body>
 </html>`, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 
+/** `live` forms update the page in place when scripts are on, and work as ordinary forms when they aren't. */
 const button = (action: string, label: string, kind = "") => `<form method="post" action="${action}"><button class="${kind}">${label}</button></form>`;
 
 export function homePage(env: Env, user: User | null, notice: string | null): Response {
@@ -142,7 +145,7 @@ ${button("/account/delete", "Delete everything", "danger")}</details>
 </div></section>`;
 }
 
-// Selecting the whole block with one tap is plain CSS, so the site still needs no scripts.
+// Selecting the whole block with one tap is plain CSS, so it needs no script.
 export const assistantPage = () => page("Plan with an AI assistant – Workout Planner", `<h1>Plan with an AI assistant</h1>
 <p class="lead">If you plan your training with ChatGPT, Claude or another assistant, give it these instructions. It will write gym sessions this app can read.</p>
 <section class="split"><h2>How to use it</h2><ol>
@@ -179,8 +182,9 @@ const SESSION_NOTICES: Record<string, string> = {
   updated: "Here's the session with your change. Check it, then send it.",
   check: "One of these numbers is far from your last workout. Check it, then send again.",
   checked: "Thanks. Auto-sync will send this session when it's next.",
-  choose: "Choose what each exercise means in Hevy, then send again.",
-  some: "That exercise isn't in your Hevy list, or can't hold the weight or time you planned. Pick another.",
+  choose: "One exercise needs an answer before this can go to Hevy.",
+  some: "That couldn't be saved yet. See what's needed below.",
+  unread: "One line still can't be read, so it isn't included yet.",
   too_long: "That's too much text for one session, so nothing was changed.",
   reset: "Back to the version on your calendar.",
   forgotten: "Forgotten. You'll be asked to check that exercise next time.",
@@ -197,11 +201,13 @@ const SESSION_NOTICES: Record<string, string> = {
   refused: "Hevy didn't accept this routine, so nothing was changed. Please try again, or check the exercises.",
   unknown: "Hevy didn't confirm this in time. It may have worked, so check Hevy. If it isn't there, wait a minute and send again.",
 };
+/** Good news needs no more than a moment when the page updates in place. Everything else stays until it's dealt with. */
+const BRIEF = ["connected", "saved", "in_sync", "checked", "reset", "forgotten", "auto_on", "auto_off", "synced", "sent"];
 /** With a link to the line it's about, which may be a long way down on a phone. */
 function sessionNotice(notice: string | null, rows: Row[] = []): string {
   if (!notice || !Object.hasOwn(SESSION_NOTICES, notice)) return "";
-  const about = notice === "choose" || notice === "some" ? rows.find(row => row.open && row.at !== null) : notice === "check" ? rows.find(row => row.last) : undefined;
-  return `<p class="notice" role="status">${SESSION_NOTICES[notice]}${about ? ` <a href="#line-${about.at}">Go to it</a>` : ""}</p>`;
+  const about = ["choose", "some", "unread"].includes(notice) ? rows.find(row => row.open && row.at !== null) : notice === "check" ? rows.find(row => row.last) : undefined;
+  return `<p class="notice" role="status"${BRIEF.includes(notice) ? " data-brief" : ""}>${SESSION_NOTICES[notice]}${about ? ` <a href="#line-${about.at}">Go to it</a>` : ""}</p>`;
 }
 
 export function sessionsPage(view: SessionsView): Response {
@@ -236,7 +242,7 @@ const HELD: Record<Held, string> = {
 };
 
 function syncSection({ auto, syncedAt, held, due }: SyncState): string {
-  const form = (action: string, label: string, on?: string, kind = "quiet") => `<form method="post" action="${action}">${on === undefined ? "" : `<input type="hidden" name="on" value="${on}">`}<button class="${kind}">${label}</button></form>`;
+  const form = (action: string, label: string, on?: string, kind = "quiet") => `<form method="post" action="${action}" data-live>${on === undefined ? "" : `<input type="hidden" name="on" value="${on}">`}<button class="${kind}">${label}</button></form>`;
   if (!auto) return `<section class="split"><h2>Auto-sync</h2><div>
 <p>Turn this on and your next gym session goes to Hevy by itself: when you change your calendar, log a workout, or a new day starts. It waits for you if a line can't be read or a number looks wrong.</p>
 ${form("/auto-sync", "Turn on auto-sync", "1", "")}</div></section>`;
@@ -259,14 +265,14 @@ function rememberedExercises(matches: Matches): string {
   return `<section class="split"><h2>Exercises it remembers</h2><div>
 <p>The names in your plans, and the Hevy exercise each one uses. There's nothing to do here. To change one, tap “Change” next to it in a session.</p>
 <details><summary>Show ${all.length === 1 ? "1 exercise" : `${all.length} exercises`}</summary><ul class="saved">${all.map(({ key, kind, title }) => `<li><span>“${escape(key)}”${twice(key) ? ` ${KIND_HINT[kind]}` : ""} is <b>${escape(title)}</b></span>
-<form method="post" action="/matches/forget"><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Forget ${escape(key)}">Forget</button></form></li>`).join("")}</ul>
+<form method="post" action="/matches/forget" data-live><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Forget ${escape(key)}">Forget</button></form></li>`).join("")}</ul>
 <p>If you forget one, you'll be asked to check it the next time it's in a session.</p></details></div></section>`;
 }
 
 /** `after` is what auto-sync sends before this one: empty when this is next, null when auto-sync isn't going to send it. */
-function whereItIs(session: Session, state: SessionState, after: string | null): string {
-  if (state === "sent") return `In Hevy, ready to start. Open the Workout tab in Hevy and look for “${escape(sessionTitle(session))}”.`;
-  if (state === "changed") return "Changed since it went to Hevy.";
+function whereItIs(state: SessionState, after: string | null): string {
+  if (state === "sent") return `<strong>In Hevy, ready to start.</strong> Look for this name and date in Hevy's Workout tab.`;
+  if (state === "changed") return "<strong>Changed since it went to Hevy.</strong>";
   return after === null ? "Not in Hevy yet." : after ? `Goes to Hevy after ${escape(after)}.` : "Goes to Hevy at the next sync.";
 }
 
@@ -277,67 +283,110 @@ function sessionLine({ session, plan, state }: Listed, matches: Matches, after: 
   const toCheck = plan.exercises.filter(exercise => !matchFor(exercise, matches)).length + plan.problems.length;
   return `<section class="split session">${date}<div><h3><a href="/sessions?event=${encodeURIComponent(session.id)}">${name}</a></h3>
 <p>${plan.exercises.length ? plan.exercises.map(exercise => escape(matchFor(exercise, matches)?.title ?? exercise.name)).join(", ") : "No exercises found"}</p>
-<p>${whereItIs(session, state, toCheck && after !== null ? null : after)}${toCheck ? ` ${toCheck === 1 ? "1 thing" : `${toCheck} things`} to check first.` : ""}</p></div></section>`;
+<p>${whereItIs(state, toCheck && after !== null ? null : after)}${toCheck ? ` ${toCheck === 1 ? "1 thing" : `${toCheck} things`} to check first.` : ""}</p></div></section>`;
 }
 
 /**
  * The session as it will be in Hevy. Every line can be changed where it stands, and one tap sends it.
- * Pages open wherever the answer to a tap is: "Change" goes to that exercise, and everything else to the message about what happened.
+ * All of it is one form: whatever is saved or sent, nothing typed elsewhere on the page is lost.
  */
 function editorSection(view: EditorView, action: string, carried: string, after: string | null): string {
-  const { session, plan, rows, matches, assumed, adding, templates, hash, routine, state, seen, replaces, update, changedInHevy, handOver } = view;
-  const editing = adding && rows.length > 0 || rows.some(({ open, match, exercise }) => open && exercise && match), typed = session.typed;
+  const { session, plan, rows, assumed, adding, hash, routine, state, seen, replaces, update, changedInHevy, handOver } = view, typed = Boolean(session.typed);
   const notes = plan.notes.filter(note => !plan.problems.some(({ line }) => line === note));
-  const queued = after && state !== "sent" && state !== "changed", send = !editing && state !== "sent" && plan.exercises.length > 0;
+  const queued = after && state !== "sent" && state !== "changed", send = state !== "sent" && plan.exercises.length > 0;
   const where = queued ? "" : replaces === null ? handOver ? "" : "This makes a new routine in a Hevy folder called “Up next”."
-    : update ? `This updates the routine “${escape(replaces)}”.` : `This replaces “${escape(replaces)}” in the routine this app fills. Workouts you've already logged aren't affected.`;
-  return `<section class="split session"><h2>${typed ? "In Hevy" : day(session.date, true)}</h2><form method="post" action="${action}${typed ? "#result" : ""}">${carried}
+    : update ? "" : `This replaces “${escape(replaces)}” in the routine this app fills. Workouts you've already logged aren't affected.`;
+  const usual = usualRest(plan);
+  return `<section class="split session"><h2>${typed ? "In Hevy" : day(session.date, true)}</h2><form method="post" action="${action}${typed ? "#result" : ""}" data-live>${carried}
 ${seen ? `<input type="hidden" name="seen" value="${seen}">` : ""}<input type="hidden" name="hash" value="${hash ?? ""}"><button name="do" value="save" hidden>Save</button>
 <h3>${escape(typed ? sessionTitle(session) : session.name || "Gym session")}</h3>
-${typed ? "" : `<p>${whereItIs(session, state, after)}</p>`}
-${session.original === undefined || typed ? "" : `<p>You changed this here. Your calendar still has the original. <button class="link inline" name="do" value="reset">Use the calendar version</button></p>`}
-${assumed.length && !editing ? "<p>Check that each name below is the exercise you meant. You only do this once per name.</p>" : ""}
-<ul class="rows">${rows.map((row, i) => rowItem(row, i, action, Boolean(typed))).join("\n")}
-${adding ? `<li id="add"><fieldset><legend>Add an exercise</legend>${hiddenFields("new")}<input type="hidden" name="pick"><input type="hidden" name="other"><label for="new">Name, weight, sets × reps</label><input id="new" name="line" maxlength="400" placeholder="Face pull 15 kg 3×15" autocomplete="off"></fieldset></li>` : ""}</ul>
-${templates.length ? `<datalist id="exercises">${templates.map(({ title }) => `<option value="${escape(title)}">`).join("")}</datalist>` : ""}
-${editing ? `<p class="row"><button name="do" value="save">Save</button><button class="quiet" name="do" value="cancel">Cancel</button></p>`
-    : `<p><button class="link" name="change" value="new" formaction="${action}#add">Add an exercise</button></p>`}
-${plan.exercises.some(({ restSeconds }) => restSeconds === null) && !editing ? `<p>Rest is ${minutes(DEFAULT_REST)} unless your plan says otherwise, such as “rest 3 min”.</p>` : ""}
-${notes.length ? `<p class="routine-notes">${notes.map(escape).join("<br>")}</p>` : ""}
+${typed ? "" : `<p>${whereItIs(state, after)}</p>`}
+${session.original === undefined || typed ? "" : `<p>You changed this here. Your calendar still has the original, and takes over again if you edit it there. <button class="link inline" name="do" value="reset">Use the calendar version</button></p>`}
+${session.replaced ? `<p>Your calendar changed after you edited this session here, so this is now the calendar's version. <button class="link inline" name="do" value="seen">OK</button></p>` : ""}
+${assumed.length ? "<p>Check that each name below is the exercise you meant. You only do this once per name.</p>" : ""}
+<ul class="rows">${rows.map(row => rowItem(row, typed, usual)).join("\n")}
+<li id="add">${addExercise(adding, plan.exercises[0]?.unit ?? "kg", !rows.length, typed)}</li></ul>
+${restLine(plan)}
+${notes.length ? `<div class="soft"><strong>Notes from your plan</strong><p>${notes.map(escape).join("<br>")}</p></div>` : ""}
 ${send ? `${changedInHevy ? "<p><strong>You've changed this routine in Hevy</strong> since it was last sent. Sending replaces your changes.</p>" : ""}
 ${handOver ? `<p>Everything in the routine you choose is <strong>replaced for good</strong>, now and each time you send a session. Pick one you don't need.</p>
 <fieldset><label for="routine">Routine to replace</label><select id="routine" name="routine"><option value="">Choose one</option>${handOver.map(({ id, title }) => `<option value="${escape(id)}">${escape(title)}</option>`).join("")}</select></fieldset>` : ""}
 ${where ? `<p>${where}</p>` : ""}
-<p class="row">${queued && (assumed.length || !routine) ? `<button name="do" value="confirm">These are right</button>` : ""}<button name="do" value="send"${queued ? ` class="quiet"` : ""}>${queued ? "Send this one now" : handOver ? "Replace it and send" : update ? "Update in Hevy" : "Send to Hevy"}</button></p>` : ""}
+<p class="row${changedInHevy || handOver || assumed.length || !routine ? "" : " stick"}">${queued && (assumed.length || !routine) ? `<button name="do" value="confirm" data-busy="Saving…">These are right</button>` : ""}<button name="do" value="send" data-busy="Sending…"${queued ? ` class="quiet"` : ""}>${queued ? "Send this one now" : handOver ? "Replace it and send" : update ? "Update in Hevy" : "Send to Hevy"}</button></p>` : ""}
 </form></section>`;
 }
 
-const hiddenFields = (at: number | string) => `<input type="hidden" name="at" value="${at}">`;
+/** Said once under the list. An exercise only mentions its rest when it's different. */
+function usualRest({ exercises }: Plan): number {
+  const count = new Map<number, number>([[DEFAULT_REST, 0]]);
+  for (const { restSeconds } of exercises) count.set(restSeconds ?? DEFAULT_REST, (count.get(restSeconds ?? DEFAULT_REST) ?? 0) + 1);
+  return [...count].sort(([, a], [, b]) => b - a)[0]?.[0] ?? DEFAULT_REST;
+}
+const restLine = (plan: Plan) => plan.exercises.length ? `<p class="soft">${minutes(usualRest(plan))} rest between sets${plan.exercises.some(({ restSeconds }) => (restSeconds ?? DEFAULT_REST) !== usualRest(plan)) ? ", unless it says otherwise" : ""}.</p>` : "";
 
-function rowItem({ at, line, exercise, problem, match, last, open, options }: Row, i: number, action: string, typed: boolean): string {
-  const lineField = `<label for="line${i}">In your plan</label><input id="line${i}" name="line" value="${escape(line)}" maxlength="400" autocomplete="off" spellcheck="false">`;
-  if (!exercise) return `<li>${at === null ? `<p><strong>Not included:</strong> “${escape(line)}” ${escape(problem!)}</p>`
-    : `<fieldset id="line-${at}"><legend>This line isn't included yet</legend>${hiddenFields(at)}<input type="hidden" name="pick"><input type="hidden" name="other"><p>${escape(problem!)}</p>${lineField}<button class="quiet" name="do" value="save">Fix this line</button></fieldset>`}</li>`;
-  const sets = `${escape(describeSets(exercise))}, ${minutes(exercise.restSeconds ?? DEFAULT_REST)} rest${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}${last ? `<br><strong>You did ${escape(last)} last time. Is this right?</strong>` : ""}`;
-  if (!open) return `<li class="row-item" id="line-${at}"><div><b>${escape(match!.title)}</b><br>${sets}</div><button class="link" name="change" value="${at}" formaction="${action}#line-${at}" aria-label="Change ${escape(match!.title)}">Change</button></li>`;
-  const select = `<label for="pick${i}">Exercise in Hevy</label>
-<select id="pick${i}" name="pick">${match ? "" : `<option value="">${options.length ? "Choose one" : "No close match, search below"}</option>`}${options.map(({ id, title }) => `<option value="${escape(id)}"${id === match?.templateId ? " selected" : ""}>${escape(title)}</option>`).join("")}</select>
-<details${options.length ? "" : " open"}><summary>Not in this list?</summary><label for="other${i}">Search all your Hevy exercises</label><input id="other${i}" name="other" list="exercises" maxlength="200" autocomplete="off"></details>
-<p class="hint">Used whenever your plan says “${escape(exercise.name)}”.</p>`;
-  return `<li id="line-${at}"><fieldset><legend>${match ? `Change ${escape(match.title)}` : `What is “${escape(exercise.name)}” in Hevy?`}</legend>${hiddenFields(at!)}
-${select}
-${match ? `${lineField}<p class="hint">${typed ? "" : "Only for this session. Your calendar stays as it is. "}Clear it to leave the exercise out.</p>` : `<input type="hidden" name="line" value="${escape(line)}"><p>${sets}</p>`}</fieldset></li>`;
+/** What's on the bar and how often, then everything that matters less. "Per leg" belongs with the reps. */
+function lift(name: string, { sets, unit, notes, restSeconds }: PlannedExercise, usual: number): string {
+  const side = /^(?:\/|per |each |a )?\s?(leg|side|arm|hand)\b(?:, |$)|^(?:each|e\/s)(?:, |$)/i.exec(notes), rest = notes.slice(side?.[0].length ?? 0);
+  const groups: { count: number; reps: string; weight: string }[] = [];
+  for (const set of sets.filter(({ type }) => type === "normal")) {
+    const reps = amount(set), weight = set.weightKg === null ? "" : `${inUnit(set.weightKg, unit)} ${unit}`, last = groups.at(-1);
+    if (last?.reps === reps && last.weight === weight) last.count++; else groups.push({ count: 1, reps, weight });
+  }
+  const warmup = sets.filter(({ type }) => type === "warmup").map((set, i) => `${inUnit(set.weightKg!, unit)}${i ? "" : ` ${unit}`} × ${set.reps}`).join(", ");
+  return `${name && `<b>${escape(name)}</b>`}${groups.map(({ count, reps, weight }) => `<span class="work"><span>${count} × ${reps}${side ? ` <small>per ${side[1]?.toLowerCase() ?? "side"}</small>` : ""}</span> <span>${weight}</span></span>`).join("")}
+${[warmup && `Warm-up ${warmup}`, (restSeconds ?? DEFAULT_REST) !== usual && `${minutes(restSeconds ?? DEFAULT_REST)} rest`, escape(rest)].filter(Boolean).map(line => `<span class="soft">${line}</span>`).join("")}`;
+}
+
+type Box = { id: string; label: string; value: string; refusal?: Refusal | null; more?: string; after?: string };
+/** A label and a text box. A box that's wrong says so itself, and its reason follows it. */
+function box({ id, label, value, refusal, more = "", after = "" }: Box): string {
+  const wrong = refusal && id.startsWith(`${refusal.field}-`);
+  return `<div><label for="${id}">${label}</label><input id="${id}" name="${id}" value="${escape(value)}" maxlength="400" autocomplete="off" autocapitalize="off" spellcheck="false" ${wrong ? `aria-invalid="true" aria-describedby="${id}-wrong" ` : ""}${more}>${after}</div>`;
+}
+/** The reason a box was refused, if it's one of these. */
+const reason = (at: number | "new", refusal: Refusal | null, ...fields: Refusal["field"][]) => refusal && fields.includes(refusal.field) ? `<p class="wrong" id="${refusal.field}-${at}-wrong">${escape(refusal.reason)}</p>` : "";
+/** Suggests from the person's Hevy list while they type. Without scripts, whatever is typed is looked up when they save. */
+const search = (field: Box, kind: Kind | "", placeholder: string) => box({
+  ...field, more: `placeholder="${placeholder}" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="${field.id}-list" data-exercises="${kind}"`,
+  after: `<ul id="${field.id}-list" role="listbox" aria-label="Hevy exercises" hidden></ul>`,
+});
+
+function boxes(at: number | "new", { weight, sets, reps, warmup, rest, notes }: Fields, unit: "kg" | "lb", refusal: Refusal | null): string {
+  const one = (field: keyof Fields, label: string, value: string, more?: string) => box({ id: `${field}-${at}`, label, value, refusal, more });
+  return `<div class="boxes">${one("weight", `Weight (${unit})`, weight, `inputmode="decimal"`)}${one("sets", "Sets", sets, `inputmode="numeric"`)}${one("reps", "Reps", reps)}</div>${reason(at, refusal, "weight", "sets", "reps")}
+<details${reason(at, refusal, "warmup", "rest", "notes") && " open"}><summary>Warm-up, rest and notes</summary>
+${one("warmup", `Warm-up (${unit} × reps)`, warmup, `placeholder="40x10, 70x5"`)}${reason(at, refusal, "warmup")}${one("rest", "Rest (minutes)", rest, `inputmode="decimal" placeholder="${DEFAULT_REST / 60}"`)}${reason(at, refusal, "rest")}${one("notes", "Notes", notes)}${reason(at, refusal, "notes")}</details>`;
+}
+
+const saveButton = (label = "Save") => `<button name="do" value="save" data-busy="Saving…">${label}</button>`;
+const removeButton = (at: number, label: string) => `<button class="quiet" name="remove" value="${at}" data-busy="Removing…">${label}</button>`;
+
+function rowItem({ at, line, exercise, problem, match, last, options, fields, refusal }: Row, typed: boolean, usual: number): string {
+  const asText = `<div><label for="line-${at}-text">In your plan</label><input id="line-${at}-text" name="line-${at}" value="${escape(line)}" maxlength="400" autocomplete="off" spellcheck="false"></div>`;
+  if (at === null) return `<li><p><strong>Not included:</strong> “${escape(line)}” ${escape(problem!)}</p></li>`;
+  if (!exercise) return `<li id="line-${at}"><fieldset><legend>This line isn't included yet</legend><div class="panel"><p>${escape(problem!)}</p>${asText}<p class="row">${saveButton()}${removeButton(at, "Leave it out")}</p></div></fieldset></li>`;
+  const pick = options.length ? `<div><label for="pick-${at}">Exercise in Hevy</label><select id="pick-${at}" name="pick-${at}"><option value="">Choose one</option>${options.map(({ id, title }) => `<option value="${escape(id)}">${escape(title)}</option>`).join("")}</select></div>` : "";
+  const find = search({ id: `other-${at}`, label: options.length ? "Or search for it" : match ? "Use a different exercise" : "Find it in Hevy", value: refusal?.search && !options.length ? refusal.search : "", refusal }, kindOf(exercise), "Search your Hevy exercises") + reason(at, refusal, "other");
+  if (!match) return `<li id="line-${at}"><fieldset><legend>What is “${escape(exercise.name)}” in Hevy?</legend><div class="panel"><p class="lift-what">${lift("", exercise, usual)}</p>${pick}${find}
+<p class="row">${saveButton()}${removeButton(at, "Leave it out")}</p></div></fieldset></li>`;
+  return `<li id="line-${at}"><details class="lift"${refusal ? " open" : ""}><summary>${lift(match.title, exercise, usual)}${last ? `<strong class="wrong">You did ${escape(last)} last time. Is this right?</strong>` : ""}<span class="toggle"><span>Change</span><span>Close</span></span></summary>
+<div class="panel">${fields ? boxes(at, fields, exercise.unit, refusal) : reason(at, refusal, "name") + asText}
+${pick}${find}<p class="hint">Used every time your plan says “${escape(exercise.name)}”.</p>
+<p class="row">${saveButton()}${removeButton(at, "Remove")}</p>${typed ? "" : `<p class="hint">Only changes Hevy, not your calendar.</p>`}</div></details></li>`;
+}
+
+function addExercise(refusal: Refusal | null, unit: "kg" | "lb", open: boolean, typed: boolean): string {
+  const fields = refusal?.fields ?? { name: "", weight: "", sets: "", reps: "", warmup: "", rest: "", notes: "" };
+  return `<details class="lift add"${refusal || open ? " open" : ""}><summary>Add an exercise</summary><div class="panel">
+${search({ id: "name-new", label: "Exercise", value: fields.name, refusal }, "", "Face pull")}${reason("new", refusal, "name")}${boxes("new", fields, unit, refusal)}
+<p class="hint">Reps can be 8–10, max or 45 s.</p><p class="row">${saveButton("Add")}</p>${typed ? "" : `<p class="hint">Only added in Hevy, not to your calendar.</p>`}</div></details>`;
 }
 
 const problemList = ({ problems }: Plan, fix: string) => problems.length ? `<p><strong>Not included until you ${fix}:</strong></p><ul>${problems.map(({ line, reason }) => `<li>“${escape(line)}” ${escape(reason)}</li>`).join("")}</ul>` : "";
 
 const minutes = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} min` : seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 
-/** With `rest`, also what will be set as the rest timer. */
-const exerciseList = (plan: Plan, matches: Matches, rest = false) => plan.exercises.length ? `<ul>${plan.exercises.map(exercise => {
-  const match = matchFor(exercise, matches);
-  return `<li><b>${escape(match?.title ?? exercise.name)}</b><br>${escape(describeSets(exercise))}${rest ? `, ${minutes(exercise.restSeconds ?? DEFAULT_REST)} rest` : ""}${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}</li>`;
-}).join("")}</ul>${rest && plan.exercises.some(({ restSeconds }) => restSeconds === null) ? `<p>Rest is ${minutes(DEFAULT_REST)} unless your plan says otherwise, such as “rest 3 min”.</p>` : ""}` : "";
+const exerciseList = (plan: Plan, matches: Matches) => plan.exercises.length ? `<ul class="rows">${plan.exercises.map(exercise => `<li class="lift-what">${lift(matchFor(exercise, matches)?.title ?? exercise.name, exercise, usualRest(plan))}</li>`).join("")}</ul>${restLine(plan)}` : "";
 
 export function demoPage(env: Env, user: User | null, { days, text, session, plan, matches, toAsk, done, unit }: Demo): Response {
   const when = (date: string) => day(date, true), next = days[2];
@@ -353,7 +402,7 @@ ${done ? "" : `<form method="post" action="/demo#result">
 <button class="quiet">Read my changes</button></form>`}</div></section>
 <section class="split" id="result"><h2>2. It's ready in Hevy</h2><div>
 <h3>${escape(sessionTitle(session))}</h3>
-${plan.exercises.length ? exerciseList(plan, matches, true) : "<p>There are no exercises here yet. Try “- Squat 60 kg 3×5”.</p>"}
+${plan.exercises.length ? exerciseList(plan, matches) : "<p>There are no exercises here yet. Try “- Squat 60 kg 3×5”.</p>"}
 ${plan.notes.length ? `<p class="routine-notes">${plan.notes.map(escape).join("<br>")}</p>` : ""}
 ${toAsk.length ? `<p>The first time, you'd choose what ${toAsk.map(name => `“${escape(name)}”`).join(" and ")} ${toAsk.length === 1 ? "means" : "mean"} in Hevy. It's remembered after that.</p>` : ""}
 ${problemList(plan, "fix it above")}</div></section>
@@ -370,7 +419,7 @@ export function tryPage(notice: string | null, view: EditorView): Response {
   const text = escape(view.session.description);
   return page("Try an example session – Workout Planner", `<h1>Try an example session</h1>
 <p class="lead">This is how a gym session looks on an intervals.icu calendar. Send it to Hevy as it is, or change it first.</p>
-<section class="split"><h2>The plan</h2><form method="post" action="/try#result">
+<section class="split"><h2>The plan</h2><form method="post" action="/try#result" data-live>
 <label for="text">One exercise per line, starting with a dash</label>
 <textarea id="text" name="text" rows="9" maxlength="5000" spellcheck="false">${text}</textarea>
 <button class="quiet">Read my changes</button></form></section>
@@ -384,20 +433,8 @@ ${user.connected.includes("intervals") ? `<p><a class="button" href="/sessions">
 <p><a class="button" href="/auth/intervals">Connect intervals.icu</a></p>` : ""}
 <p><a href="/try">Change the example and send it again</a></p>`, 200, SETTINGS);
 
-/** "warm-up 10 at 40 kg, 2 sets of 3 at 112.5 kg" */
-export function describeSets({ sets, unit }: PlannedExercise): string {
-  const amount = (set: PlannedSet) => {
-    const reps = set.seconds ? (set.seconds % 60 ? `${set.seconds} s` : `${set.seconds / 60} min`) : set.repRange ? `${set.repRange.start} to ${set.repRange.end}` : set.reps ?? "as many as possible";
-    const weight = set.weightKg === null ? "" : ` at ${unit === "lb" ? `${Math.round(set.weightKg / 0.045359237) / 10} lb` : `${set.weightKg} kg`}`;
-    return `${reps}${weight}`;
-  };
-  const groups: { warmup: boolean; text: string; count: number }[] = [];
-  for (const set of sets) {
-    const text = amount(set), warmup = set.type === "warmup", last = groups.at(-1);
-    if (last && last.text === text && last.warmup === warmup) last.count++; else groups.push({ warmup, text, count: 1 });
-  }
-  return groups.map(({ warmup, text, count }) => warmup ? `warm-up ${text}` : `${count} ${count === 1 ? "set" : "sets"} of ${text}`).join(", ");
-}
+/** "3", "8–10", "45 s", "2 min" or "max" */
+const amount = (set: PlannedSet) => set.seconds ? (set.seconds % 60 ? `${set.seconds} s` : `${set.seconds / 60} min`) : set.repRange ? `${set.repRange.start}–${set.repRange.end}` : String(set.reps ?? "max");
 
 export function privacyPage(env: Env): Response {
   const email = env.CONTACT_EMAIL && escape(env.CONTACT_EMAIL);

@@ -37,8 +37,8 @@ export async function recentWork(token: string): Promise<{ recent: Recent; worko
   return { recent, workouts: logged.map(({ routine_id, start_time, end_time, created_at }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: at(start_time), savedAt: at(created_at) || at(end_time) })) };
 }
 
-/** `original` is the calendar's own text when the person changed the session here. */
-export type PlannedSession = Session & { id: string; description: string; original?: string };
+/** `original` is the calendar's own text when the person changed the session here. `replaced` means they had, but the calendar has said something new since. */
+export type PlannedSession = Session & { id: string; description: string; original?: string; replaced?: boolean };
 export const DAYS_AHEAD = 14;
 
 /** Planned gym sessions from today to two weeks ahead, soonest first. Athlete 0 is whoever the token belongs to. */

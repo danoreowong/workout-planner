@@ -5,13 +5,13 @@ import { EXAMPLE, EXAMPLE_LB } from "./guide";
 import { assistantPage, demoPage, settingsPage, tryPage, trySentPage } from "./pages";
 import { randomToken, sameSecret, sha256 } from "./crypto";
 import { lazily, openEditor, readChanges, type Changes, type Editor } from "./editor";
-import { KINDS, matchKey, type Kind, type Matches, type Template } from "./match";
+import { canHold, KINDS, matchKey, type Kind, type Matches, type Template } from "./match";
 import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
 import { day, type HevyRoutine } from "./routine";
 import { listRoutines, readRoutine, readSlot, sendRoutine, type Outcome } from "./send";
 import { prepare, upcoming } from "./session";
 import { recentWork, type PlannedSession, type Recent } from "./sources";
-import { accessToken, cleanUp, deleteUser, endSession, forgetMatch, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
+import { accessToken, cleanUp, deleteUser, endSession, forgetEdit, forgetMatch, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
 import { DAY_STARTS, dayIn, noteDone, runDue, setAuto, settle, setTimeZone, syncIfDue, syncNow } from "./sync";
 import { webhook } from "./webhooks";
 import { accessEndedPage, homePage, messagePage, privacyPage, sessionsPage, type Notice, type SessionState } from "./pages";
@@ -64,6 +64,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (!current) return pathname === "/try" ? redirect("/demo") : goHome("sign_in_first");
       if (pathname === "/settings") return settingsPage(env, current, (await readAccount(env, current.id)).matches, searchParams.get("notice"));
       return pathname === "/try" ? tryIt(env, current, request, null) : trySentPage(env, current, day(todayFor(request), true));
+    }
+    if (pathname === "/exercises") {
+      const current = await user();
+      return current ? exerciseNames(env, current) : new Response(null, { status: 401 });
     }
     if (pathname === "/privacy") return privacyPage(env);
     if (pathname === "/plan-with-ai") return assistantPage();
@@ -151,18 +155,19 @@ async function sessions(env: Env, user: User, request: Request, params: URLSearc
   if (form && !open) return redirect("/sessions?notice=not_ready");
   let notice = params.get("notice"), editor: Editor | null = null;
   if (open && form) {
+    if (form.get("do") === "seen") { await forgetEdit(env, user.id, open.id); return redirect(`/sessions?event=${encodeURIComponent(open.id)}`); }
     const applied = await apply(env, user, token, open, matches, recent, templates, form, async changes => {
       if (changes.textChanged) await saveEdit(env, user.id, open!, open!.original ?? open!.description, changes.text);
-    });
+    }, (session, matches) => syncNow(env, user.id, { account: { ...account, matches }, planned: planned.map(other => other.id === session.id ? session : other), recent, workouts, current }));
     if (applied.done) return redirect(`/sessions?event=${encodeURIComponent(open.id)}&notice=${applied.notice}`);
     ({ notice, editor, matches } = applied);
     open = applied.session;
     planned = planned.map(session => session.id === open!.id ? open! : session);
     // Auto-sync may have sent the change already.
-    if (applied.saved && sync.auto) { ({ slot, sync } = await readAccount(env, user.id)); current = await routineNow(); }
+    if (applied.saved && sync.auto) [{ slot, sync }, current] = await Promise.all([readAccount(env, user.id), routineNow()]);
     if (applied.saved && slot?.eventId === open.id && editor.hash && slot.sentHash === editor.hash) notice = "in_sync";
   }
-  if (open) editor ??= await openEditor(open, matches, recent, templates, null);
+  if (open) editor ??= await openEditor(open, matches, recent, templates);
   const state = ({ id }: PlannedSession, hash: string | null): SessionState =>
     done.has(id) ? "done" : current && slot?.eventId === id ? slot.sentHash === hash && hash ? "sent" : "changed" : hash ? "ready" : "waiting";
   const listed = await Promise.all(planned.map(async session => {
@@ -186,26 +191,25 @@ type Applied = { done: boolean; notice: string | null; saved: boolean; session: 
  * Applies one submitted form, then sends the session if that was asked for. Only what the person has seen is ever sent:
  * after a change to the text, or a number that now looks wrong, they are shown the result first.
  */
-async function apply(env: Env, user: User, token: string, session: PlannedSession, matches: Matches, recent: Recent, templates: () => Promise<Template[]>, form: URLSearchParams, keep: (changes: Changes) => Promise<void>): Promise<Applied> {
+async function apply(env: Env, user: User, token: string, session: PlannedSession, matches: Matches, recent: Recent, templates: () => Promise<Template[]>, form: URLSearchParams, keep: (changes: Changes) => Promise<void>, sync: (session: PlannedSession, matches: Matches) => Promise<void>): Promise<Applied> {
   const action = form.get("do") ?? "save", show = async (notice: string | null, changes?: Changes): Promise<Applied> => ({
-    done: false, notice, session, matches, saved: Boolean(changes && (changes.textChanged || changes.chosen.length)), editor: await openEditor(session, matches, recent, templates, form.get("change")),
+    done: false, notice, session, matches, saved: Boolean(changes && (changes.textChanged || changes.chosen.length)), editor: await openEditor(session, matches, recent, templates, changes?.refusals),
   });
-  if (action === "cancel") return show(null);
   if (form.has("seen") && form.get("seen") !== await sha256(session.description)) return show("changed");
   if (action === "reset" && session.original !== undefined) {
-    await saveEdit(env, user.id, session, session.original, session.original);
-    await syncNow(env, user.id);
+    await forgetEdit(env, user.id, session.id);
+    await sync({ ...session, description: session.original, original: undefined }, matches);
     return { ...await show(null), done: true, notice: "reset" };
   }
-  const changes = await readChanges(form, session.description, matches, templates), { textChanged, chosen, refused } = changes;
+  const changes = await readChanges(form, session.description, matches, templates), { textChanged, chosen } = changes, refused = changes.refusals.size > 0;
   if (changes.text.length > MAX_TEXT) return show("too_long");
   await Promise.all([keep(changes), saveMatches(env, user.id, chosen)]);
-  if (textChanged) session = { ...session, description: changes.text, original: session.original ?? session.description };
+  if (textChanged) session = { ...session, description: changes.text, original: session.original ?? session.description, replaced: false };
   if (chosen.length) matches = new Map([...matches, ...chosen.map(match => [matchKey(match.kind, match.key), match] as const)]);
   const ask = action === "send" || action === "confirm";
   if (!ask || textChanged || refused) {
-    if (textChanged || chosen.length) await syncNow(env, user.id);
-    return show(refused ? "some" : ask ? "updated" : textChanged || chosen.length ? "saved" : null, changes);
+    if (textChanged || chosen.length) await sync(session, matches);
+    return show(refused ? "some" : changes.unread ? "unread" : ask ? "updated" : textChanged || chosen.length ? "saved" : null, changes);
   }
   const shown = await show(null, changes), { routine, hash, assumed, warned } = shown.editor;
   if (!routine) return { ...shown, notice: "choose" };
@@ -213,7 +217,7 @@ async function apply(env: Env, user: User, token: string, session: PlannedSessio
   if (chosen.length && warned) return { ...shown, notice: "check" };
   if (action === "confirm") {
     await saveMatches(env, user.id, assumed);
-    await syncNow(env, user.id);
+    await sync(session, shown.editor.matches);
     return { ...shown, done: true, notice: "checked" };
   }
   if (form.has("routine") && !form.get("routine")) return { ...shown, notice: "full" };
@@ -221,6 +225,7 @@ async function apply(env: Env, user: User, token: string, session: PlannedSessio
   if (outcome !== "sent") return { ...shown, notice: outcome };
   await saveMatches(env, user.id, assumed); // Sending it is the person's yes to these.
   if (!session.typed) await settle(env, user.id);
+  if (session.replaced) await forgetEdit(env, user.id, session.id);
   return { ...shown, done: true, notice: "sent" };
 }
 
@@ -241,13 +246,19 @@ async function tryIt(env: Env, user: User, request: Request, form: URLSearchPara
   const account = await readAccount(env, user.id), { matches, slot } = account, token = await account.token("hevy"), templates = lazily(token);
   const [{ recent }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
   const session: PlannedSession = { id: TYPED, name: "Example session", date: todayFor(request), minutes: null, description: (form?.get("text") ?? (unitOf(request) === "lb" ? EXAMPLE_LB : EXAMPLE)).slice(0, MAX_TYPED), typed: true };
-  const applied = form?.has("do") || form?.has("change") ? await apply(env, user, token, session, matches, recent, templates, form, async () => {}) : null;
+  const applied = form?.has("do") || form?.has("remove") ? await apply(env, user, token, session, matches, recent, templates, form, async () => {}, () => syncNow(env, user.id)) : null;
   if (applied?.done) return redirect("/try/sent");
-  const editor = applied?.editor ?? await openEditor(session, matches, recent, templates, null), notice = applied?.notice ?? null;
+  const editor = applied?.editor ?? await openEditor(session, matches, recent, templates), notice = applied?.notice ?? null;
   return tryPage(notice, {
     ...editor, state: "ready", seen: null, replaces: current?.title ?? null, update: current !== null && slot?.eventId === TYPED, changedInHevy: false,
     handOver: notice === "full" && !current ? await listRoutines(token) : null,
   });
+}
+
+/** For searching while someone types: each name in the person's Hevy list, with which kinds of sets it can hold. Kept by their browser for a few minutes. */
+async function exerciseNames(env: Env, user: User): Promise<Response> {
+  const list = await lazily(await (await readAccount(env, user.id)).token("hevy"))();
+  return Response.json(list.map(template => [template.title, KINDS.filter(kind => canHold(template, kind)).join(" ")]), { headers: { "Cache-Control": "private, max-age=600", Vary: "Cookie" } });
 }
 
 /** Without the webhook secret, auto-sync couldn't hear about calendar changes, so it isn't offered. */
@@ -338,7 +349,7 @@ function log(event: string, details: { error?: unknown; [key: string]: unknown }
 
 function secure(response: Response): Response {
   const headers = new Headers(response.headers);
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+  headers.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   headers.set("Strict-Transport-Security", "max-age=31536000");
   headers.set("X-Content-Type-Options", "nosniff");
   // Not no-referrer: that makes browsers send "Origin: null" on our own forms.

@@ -58,6 +58,8 @@ class Browser {
     return this.send(`/auth/${provider}/callback?code=one-time-code&state=${state}`);
   }
 }
+/** What someone reads, without the markup. */
+const words = (page: string) => page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const rows = async (sql: string) => (await (await mf.getD1Database("DB")).prepare(sql).all<any>()).results;
 
 describe("before the apps are approved", () => {
@@ -213,7 +215,7 @@ describe("hostile input", () => {
     for (const path of ["/sessions", "/sessions?event=2", `/sessions?event=${encodeURIComponent(BAD)}&notice=${encodeURIComponent(BAD)}`, "/settings", "/try", `/try/sent?notice=${encodeURIComponent(BAD)}`, `/${encodeURIComponent(BAD)}`]) escaped((await b.send(path)).text);
     const page = (await b.send("/sessions?event=1")).text, form = fields(page);
     expect(page).toContain("onerror"); // The text is there, as text.
-    const attempts: Record<string, string>[] = [{ change: "0" }, { change: "new" }, { do: "save", at: "0", line: `Squat ${BAD} 90 kg 3×5`, pick: BAD, other: BAD }, { do: BAD, change: BAD }, { do: "send", hash: BAD }, { do: "send", routine: BAD }];
+    const attempts: Record<string, string>[] = [{ do: "save", "line-0": `Squat ${BAD} 90 kg 3×5`, "pick-0": BAD, "other-0": BAD }, { do: "save", "sets-0": BAD, "weight-0": BAD, "notes-0": BAD, "warmup-0": BAD, "other-1": BAD }, { do: "save", "name-new": BAD, "sets-new": BAD }, { do: BAD, remove: BAD }, { do: "send", hash: BAD }, { do: "send", routine: BAD }];
     for (const more of attempts) escaped((await b.post("/sessions", ORIGIN, { ...form, ...more })).text);
     const text = `- Squat 100 kg 3×5, ${BAD}\n- ${BAD} 3×5`;
     escaped((await b.post("/try", ORIGIN, { text })).text);
@@ -226,7 +228,7 @@ describe("hostile input", () => {
     expect(full).toContain('value="theirs"');
     await b.post("/sessions", ORIGIN, { ...ready, routine: "theirs" });
     const sent = escaped((await b.send("/sessions?event=1")).text), next = escaped((await b.send("/sessions?event=2")).text);
-    expect(sent).toContain("look for “"); expect(next).toContain("This replaces “"); expect(next).toContain("Not included");
+    expect(sent).toContain("ready to start"); expect(next).toContain("This replaces “"); expect(next).toContain("Not included");
   });
 
   it("only takes forms from this site, including the demo", async () => {
@@ -236,7 +238,7 @@ describe("hostile input", () => {
   it("slows down anyone sending far more requests than a person would, without affecting others", async () => {
     await mf.dispose(); await start(configured, 5);
     hevyAccount([tuesday()]); const b = await connected(), other = new Browser();
-    const statuses: number[] = []; for (let i = 0; i < 7; i++) statuses.push((await b.post("/sessions", ORIGIN, { event: "1", do: "cancel" })).status);
+    const statuses: number[] = []; for (let i = 0; i < 7; i++) statuses.push((await b.post("/sessions", ORIGIN, { event: "1", do: "save" })).status);
     expect(statuses.slice(-2)).toEqual([429, 429]); expect(statuses[0]).toBe(200);
     calls = []; expect((await b.post("/sessions", ORIGIN, { event: "1", do: "send" })).text).toContain("wait a minute"); expect(calls).toEqual([]);
     expect((await b.send("/sessions")).status).toBe(200);
@@ -255,7 +257,7 @@ describe("hostile input", () => {
 describe("planning with an AI assistant", () => {
   it("is open to everyone, linked from the home page, and calls no one", async () => {
     const page = await new Browser().send("/plan-with-ai");
-    expect(page.status).toBe(200); expect(page.text).toContain("Squat 100 kg 3×5, wu 40×10, 70×5"); expect(page.text).not.toContain("<script");
+    expect(page.status).toBe(200); expect(page.text).toContain("Squat 100 kg 3×5, wu 40×10, 70×5"); expect(page.text.split("<script")).toHaveLength(2);
     expect((await new Browser().send("/")).text).toContain('href="/plan-with-ai"');
     expect(calls).toEqual([]);
   });
@@ -293,9 +295,9 @@ describe("clean-up and page safety", () => {
   });
   it("ignores unknown notices and sets security headers", async () => {
     const r = await new Browser().send("/?notice=%3Cscript%3E");
-    expect(r.text).not.toContain("<script");
+    expect(r.text.split("<script")).toHaveLength(2);
     expect(r.text).not.toContain('class="notice"');
-    expect(r.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
+    expect(r.headers.get("Content-Security-Policy")).toContain("default-src 'none'; script-src 'self'; connect-src 'self'"); // The site's own file, and nothing written into a page.
     expect(r.headers.get("Referrer-Policy")).toBe("same-origin");
     expect(r.headers.get("Cache-Control")).toBe("no-store");
   });
@@ -332,7 +334,7 @@ describe("your gym sessions", () => {
     expect(page.indexOf("Later")).toBeGreaterThan(page.indexOf("Strength A"));
     expect(page).not.toContain("Sweet spot"); expect(page).not.toContain("A note");
     expect(page).toContain("Tue 5 Jan");
-    expect(page).toContain("3 sets of 5 at 100 kg");
+    expect(words(page)).toContain("3 × 5 100 kg");
     expect(page).toContain("There is a number with no unit"); expect(page).toContain("1 thing to check first");
     const asked = new URL(calls.find(c => c.url.includes("/events"))!.url);
     expect(asked.pathname).toBe("/api/v1/athlete/0/events");
@@ -343,11 +345,11 @@ describe("your gym sessions", () => {
     const b = await connected(), { page, form } = await preview(b);
     expect(page).toContain("<b>Squat (Barbell)</b>"); expect(page).toContain("<b>Pull Up</b>"); expect(page).toContain("<b>Pull Up (Weighted)</b>");
     expect(page).toContain("What is “Cossack squat” in Hevy?"); expect(page).not.toContain(" selected"); expect(await rows("SELECT * FROM matches")).toEqual([]);
-    const row = { at: "3", line: "Cossack squat 12 kg 2×6", pick: "" };
-    const unanswered = await b.post("/sessions", ORIGIN, { ...form, ...row, other: "" });
-    expect(unanswered.text).toContain("Choose what each exercise means"); expect(hevy.writes).toEqual([]);
+    const row = { "pick-3": "" };
+    const unanswered = await b.post("/sessions", ORIGIN, { ...form, ...row, "other-3": "" });
+    expect(unanswered.text).toContain("One exercise needs an answer"); expect(hevy.writes).toEqual([]);
     // One tap: the answer and the send together.
-    const sent = await b.post("/sessions", ORIGIN, { ...form, ...row, other: "squat (barbell)" });
+    const sent = await b.post("/sessions", ORIGIN, { ...form, ...row, "other-3": "squat (barbell)" });
     expect(sent.location).toBe("/sessions?event=1&notice=sent"); expect(hevy.routines[0].exercises).toHaveLength(4);
     expect(await rows("SELECT name_key, kind, template_id FROM matches ORDER BY name_key, kind")).toEqual([
       { name_key: "cossack squat", kind: "weight", template_id: "SQUAT001" }, { name_key: "pull up", kind: "reps", template_id: "PULLUP01" }, { name_key: "pull up", kind: "weight", template_id: "PULLUP02" }, { name_key: "squat", kind: "weight", template_id: "SQUAT001" },
@@ -362,17 +364,19 @@ describe("your gym sessions", () => {
   });
   it("only saves real exercises that fit the sets", async () => {
     hevyAccount([gym("- Pull-ups +10 kg 3×5")]);
-    const b = await connected(), { form } = await preview(b), row = { ...form, do: "save", at: "0", line: "Pull-ups +10 kg 3×5" };
-    for (const choice of [{ pick: "PULLUP01", other: "" }, { pick: "MADEUP01", other: "" }, { pick: "", other: "Nonsense" }]) {
-      expect((await b.post("/sessions", ORIGIN, { ...row, ...choice })).text).toContain("That exercise isn't in your Hevy list");
+    const b = await connected(), { form } = await preview(b), row = { ...form, do: "save" };
+    for (const [choice, why] of [[{ "pick-0": "PULLUP01" }, "Pull Up can&#39;t hold a weight"], [{ "pick-0": "MADEUP01" }, "isn&#39;t the name of an exercise"], [{ "other-0": "Nonsense" }, "isn&#39;t the name of an exercise"]] as const) {
+      const { text } = await b.post("/sessions", ORIGIN, { ...row, ...choice }); expect(text).toContain("couldn't be saved yet"); expect(text).toContain(why); expect(text).toContain('id="other-0" name="other-0"');
     }
-    expect((await b.post("/sessions", "https://elsewhere.test", { ...row, pick: "PULLUP02", other: "" })).status).toBe(403);
+    // Anything close is offered, so nobody has to know the exact name.
+    const near = (await b.post("/sessions", ORIGIN, { ...row, "other-0": "weighted pullup" })).text; expect(near).toContain('<option value="PULLUP02">');
+    expect((await b.post("/sessions", "https://elsewhere.test", { ...row, "pick-0": "PULLUP02" })).status).toBe(403);
     expect(await rows("SELECT * FROM matches")).toEqual([]);
   });
   it("shows text from the calendar and Hevy as text, never as HTML", async () => {
     serve([gym('- <img src=x> 60 kg 3×5, <b>bold</b>\n- "><script> 3', { name: "<script>alert(1)</script>" })], [...TEMPLATES, { id: '"><i>', title: "<i>Custom img</i>", type: "weight_reps" }]);
     const page = (await (await connected()).send("/sessions")).text;
-    for (const bad of ["<script", "<img src=x", "<b>bold", "<i>"]) expect(page).not.toContain(bad);
+    expect(page.split("<script")).toHaveLength(2); for (const bad of ["<script>", "<img src=x", "<b>bold", "<i>"]) expect(page).not.toContain(bad);
   });
   it("says so when there's nothing planned, and needs both connections", async () => {
     serve([]);
@@ -516,7 +520,7 @@ describe("sending a session to Hevy", () => {
     const { form } = await preview(b);
     hevy.events = [tuesday("- Squat 200 kg 3×5")];
     const refused = await b.post("/sessions", ORIGIN, form);
-    expect(refused.text).toContain("changed while you were looking"); expect(refused.text).toContain("3 sets of 5 at 200 kg");
+    expect(refused.text).toContain("changed while you were looking"); expect(words(refused.text)).toContain("3 × 5 200 kg");
     hevy.events = [];
     expect((await b.post("/sessions", ORIGIN, form)).location).toBe("/sessions?notice=not_ready");
     expect((await b.post("/sessions", "https://elsewhere.test", form)).status).toBe(403);
@@ -776,7 +780,7 @@ describe("auto-sync", () => {
     hevy.events = [tuesday("- Front loaded thing 60 kg 3×8"), friday]; await fromIntervals();
     expect((await settled()).held).toBe("match");
     expect(hevy.routines[0].title).toContain("Check the app"); hevy.writes = [];
-    await b.post("/sessions", ORIGIN, { ...(await preview(b)).form, do: "save", at: "0", line: "Front loaded thing 60 kg 3×8", pick: "SQUAT001", other: "" });
+    await b.post("/sessions", ORIGIN, { ...(await preview(b)).form, do: "save", "line-0": "Front loaded thing 60 kg 3×8", "pick-0": "SQUAT001" });
     expect((await state()).held).toBeNull(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
   });
   it("leaves the routine alone if it was edited or deleted in Hevy, and never makes a new one", async () => {
@@ -853,7 +857,7 @@ describe("trying it without intervals.icu", () => {
     const first = (await b.send("/try")).text;
     expect(first).toContain("What is “Romanian deadlift” in Hevy?"); expect(first).toContain("Send to Hevy</button>");
     const ready = (await b.post("/try", ORIGIN, { text: TEXT })).text;
-    expect(ready).toContain("3 sets of 5 at 60 kg, 3 min rest"); expect(ready).toContain("3 sets of 8 to 10, 2 min rest"); expect(ready).toContain("Rest is 2 min unless"); expect(ready).toContain("- Pull-ups 3×8–10</textarea>"); expect(hevy.writes).toEqual([]);
+    expect(words(ready)).toContain("3 × 5 60 kg 3 min rest"); expect(words(ready)).toContain("3 × 8–10"); expect(words(ready)).toContain("rest between sets, unless it says otherwise"); expect(ready).toContain("- Pull-ups 3×8–10</textarea>"); expect(hevy.writes).toEqual([]);
     const sent = await b.post("/try", ORIGIN, { text: TEXT, ...hidden(ready) });
     expect(sent.location).toBe("/try/sent");
     expect(hevy.routines).toMatchObject([{ folder_id: 40, title: expect.stringMatching(/^Example session – /), notes: expect.stringMatching(/^Sent from Workout Planner, /), exercises: [{ rest_seconds: 180 }, { rest_seconds: 120 }] }]);
@@ -890,7 +894,7 @@ describe("trying it without intervals.icu", () => {
     hevyAccount([]); const b = await signedIn();
     expect((await b.post("/try", "https://evil.test", { text: TEXT })).status).toBe(403);
     const odd = (await b.post("/try", ORIGIN, { text: "</textarea><script>alert(1)</script>" })).text;
-    expect(odd).not.toContain("<script"); expect(odd).toContain("Add an exercise");
+    expect(odd.split("<script")).toHaveLength(2); expect(odd).toContain("Add an exercise");
     expect((await b.post("/try", ORIGIN, { text: "- Squat 60 3×5" })).text).toContain("This line isn't included yet");
   });
 });
@@ -904,11 +908,11 @@ describe("the sessions page", () => {
   });
   it("shows the rest timer in the preview, and says what auto-sync will send next", async () => {
     hevyAccount([tuesday(), friday]); const b = await matched();
-    const first = await preview(b); expect(first.page).toContain("3 sets of 5 at 100 kg, 2 min rest");
+    const first = await preview(b); expect(words(first.page)).toMatch(/3 × 5 100 kg .*2 min rest between sets/);
     await b.post("/sessions", ORIGIN, first.form); expect((await b.send("/sessions")).text).toContain("Not in Hevy yet");
     await b.post("/auto-sync", ORIGIN, { on: "1" });
     const page = (await b.send("/sessions")).text;
-    expect(page).toContain("Goes to Hevy after Strength A"); expect((await preview(b, "2")).page).toContain("Send this one now"); expect(page).toContain("Open the Workout tab in Hevy and look for “Strength A – Tue 5 Jan”");
+    expect(page).toContain("Goes to Hevy after Strength A"); expect((await preview(b, "2")).page).toContain("Send this one now"); expect(words(page)).toContain("Strength A In Hevy, ready to start. Look for this name and date");
   });
 });
 
@@ -916,16 +920,16 @@ describe("the demo", () => {
   it("shows the whole loop to someone with no account, without calling or storing anything", async () => {
     expect((await new Browser().send("/")).text).toContain('href="/demo"');
     const page = (await new Browser().send("/demo")).text;
-    expect(page).toContain("Overhead Press (Barbell)"); expect(page).toContain("3 sets of 5 at 100 kg, 3 min rest"); expect(page).toMatch(/<h3>Strength A – \w{3} \d+ \w+<\/h3>/);
-    expect(page).not.toContain("you'd choose what"); expect(page).not.toContain("Not included"); expect(page).not.toContain("<script"); expect(page).toContain('href="/auth/hevy"');
+    expect(page).toContain("Overhead Press (Barbell)"); expect(words(page)).toContain("3 × 5 100 kg Warm-up 40 kg × 10, 70 × 5 3 min rest"); expect(page).toMatch(/<h3>Strength A – \w{3} \d+ \w+<\/h3>/);
+    expect(page).not.toContain("you'd choose what"); expect(page).not.toContain("Not included"); expect(page.split("<script")).toHaveLength(2); expect(page).toContain('href="/auth/hevy"');
     const next = (await new Browser().post("/demo", ORIGIN, { done: "1" })).text;
     expect(next).toMatch(/<h3>Strength B – /); expect(next).toContain("Dumbbell Row"); expect(next).not.toContain("you'd choose what"); expect(next).toContain("Start again");
     expect(calls).toEqual([]); expect(await rows("SELECT id FROM users UNION ALL SELECT user_id FROM matches")).toEqual([]);
   });
   it("uses pounds in the US, in the demo and the example", async () => {
     hevyAccount([]); const b = new Browser({ country: "US", timezone: "America/Chicago" }), page = (await b.send("/demo")).text;
-    expect(page).toContain("3 sets of 5 at 225 lb"); expect(page).toContain("delete a “lb”"); expect(page).not.toMatch(/\d kg/);
-    expect((await b.post("/demo", ORIGIN, { done: "1" })).text).toContain("2 sets of 3 at 275 lb");
+    expect(words(page)).toContain("3 × 5 225 lb"); expect(page).toContain("delete a “lb”"); expect(page).not.toMatch(/\d kg/);
+    expect(words((await b.post("/demo", ORIGIN, { done: "1" })).text)).toContain("2 × 3 275 lb");
     await b.connect("hevy"); const example = (await b.send("/try")).text; expect(example).toContain("Romanian deadlift 175 lb"); expect(example).not.toMatch(/\d kg/);
   });
   it("reads what's typed, points out problems and escapes it", async () => {
@@ -937,50 +941,86 @@ describe("the demo", () => {
 });
 
 describe("putting something right before it's sent", () => {
-  const row = (at: number | "new", line: string, pick = "", other = "") => ({ at: String(at), line, pick, other });
-  it("opens the page where the answer is: at the line being changed, or at the message", async () => {
-    hevyAccount([tuesday("- Squat 100 kg 3×5\n- Zercher carry 40 kg 3×5")]); const b = await matched(), { page, form } = await preview(b);
-    const to = page.match(/name="change" value="0" formaction="\/sessions#([\w-]+)"/)![1];
-    expect((await b.post("/sessions", ORIGIN, { ...form, change: "0" })).text).toContain(`id="${to}"`);
-    expect(page).toContain('<form method="post" action="/sessions">');
+  const row = (at: number, line: string, pick = "") => ({ [`line-${at}`]: line, [`pick-${at}`]: pick });
+  it("has every exercise ready to change without another visit to the server, and links a message to its line", async () => {
+    hevyAccount([tuesday("- Squat 100 kg 3×5, wu 40×10, rest 3 min, stay tight\n- Zercher carry 40 kg 3×5\n- Squat 100 kg 1×5; 90 kg 2×5")]); const b = await matched(), { page, form } = await preview(b);
+    for (const [name, value] of [["weight-0", "100"], ["sets-0", "3"], ["reps-0", "5"], ["warmup-0", "40×10"], ["rest-0", "3"], ["notes-0", "stay tight"], ["line-2", "Squat 100 kg 1×5; 90 kg 2×5"]]) expect(page).toContain(`name="${name}" value="${value}"`);
     const asked = (await b.post("/sessions", ORIGIN, form)).text, link = asked.match(/class="notice"[^\n]*href="#([\w-]+)">Go to it/)![1];
-    expect(asked.indexOf(`id="${link}"`)).toBeGreaterThan(-1); expect(asked.slice(asked.indexOf(`id="${link}"`))).toMatch(/^[^]{0,60}What is “Zercher carry”/);
+    expect(asked.slice(asked.indexOf(`id="${link}"`))).toMatch(/^[^]{0,60}What is “Zercher carry”/);
     const ids = [...asked.matchAll(/ id="([^"]+)"/g)].map(m => m[1]); expect(new Set(ids).size).toBe(ids.length);
   });
-
+  it("changes only what was typed in the boxes, and says which box is wrong without losing the rest", async () => {
+    hevyAccount([tuesday("- Squat 100 kg 3×5, wu 40×10, rest 3 min, stay tight\n- Pull-ups 3×8–10")]); const b = await matched(), { form } = await preview(b);
+    const boxes = { "weight-0": "100", "sets-0": "3", "reps-0": "5", "warmup-0": "40×10", "rest-0": "3", "notes-0": "stay tight", "weight-1": "", "sets-1": "3", "reps-1": "8–10", "warmup-1": "", "rest-1": "", "notes-1": "" };
+    await b.post("/sessions", ORIGIN, { ...form, ...boxes, do: "save" }); expect(await rows("SELECT * FROM edits")).toEqual([]); // Nothing changed, so nothing is kept.
+    const refused = (await b.post("/sessions", ORIGIN, { ...form, ...boxes, do: "save", "sets-0": "30", "weight-0": "95" })).text;
+    expect(refused).toMatch(/name="sets-0" value="30"[^>]*aria-invalid="true" aria-describedby="sets-0-wrong"/); expect(refused).toContain('id="sets-0-wrong">Sets can be 1 to 12.'); expect(refused).toContain('name="weight-0" value="95"'); expect(await rows("SELECT * FROM edits")).toEqual([]);
+    await b.post("/sessions", ORIGIN, { ...form, ...boxes, do: "save", "weight-0": "97,5", "reps-1": "max" });
+    expect((await rows("SELECT text FROM edits"))[0].text).toBe("- Squat 97.5 kg 3×5, wu 40×10, rest 180 s, stay tight\n- Pull-ups 3×max");
+  });
+  it("shows what's wrong for an exercise nobody has confirmed yet, too", async () => {
+    hevyAccount([tuesday()]); const b = await connected(), { form } = await preview(b);
+    const refused = (await b.post("/sessions", ORIGIN, { ...form, do: "save", "weight-0": "100", "sets-0": "30", "reps-0": "5", "notes-0": "stay tight" })).text;
+    expect(refused).toContain('id="sets-0-wrong">'); expect(refused).toContain('name="sets-0" value="30"'); expect(refused).toContain("<b>Squat (Barbell)</b>");
+    // Saying it's a different one means the guess was wrong, so it asks.
+    const other = (await b.post("/sessions", ORIGIN, { ...form, do: "save", "other-0": "split squat" })).text;
+    expect(other).toContain("What is “Squat” in Hevy?"); expect(other).toContain('<option value="BSSBAR01">');
+  });
+  it("says so when the calendar has replaced a change, until that's been seen", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await matched(), seen = "Your calendar changed after you edited this session here";
+    await b.post("/sessions", ORIGIN, { ...(await preview(b)).form, do: "save", ...row(0, "Squat 90 kg 3×5") }); expect((await b.send("/sessions")).text).not.toContain(seen);
+    hevy.events = [tuesday("- Squat 105 kg 3×5")]; const { page, form } = await preview(b); expect(page).toContain(seen); expect(words(page)).toContain("3 × 5 105 kg");
+    expect((await b.post("/sessions", ORIGIN, { ...form, do: "seen" })).location).toBe("/sessions?event=1"); expect((await b.send("/sessions")).text).not.toContain(seen);
+  });
+  it("takes an exercise added by its Hevy name as already checked, so auto-sync sends it", async () => {
+    const hevy = hevyAccount([tuesday()]), b = await matched();
+    await b.post("/sessions", ORIGIN, (await preview(b)).form); await b.post("/auto-sync", ORIGIN, { on: "1" }); hevy.writes = [];
+    const add = { do: "save", "name-new": "plank", "sets-new": "3", "reps-new": "45 s" };
+    expect((await b.post("/sessions", ORIGIN, { ...(await preview(b)).form, ...add })).text).toContain("Hevy is up to date");
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]); expect(hevy.routines[0].exercises[2]).toMatchObject({ exercise_template_id: "PLANK001", sets: [{ duration_seconds: 45 }, {}, {}] });
+  });
+  it("saves with auto-sync on without asking either service for the same thing twice", async () => {
+    hevyAccount([tuesday()]); const b = await matched(); await b.post("/sessions", ORIGIN, (await preview(b)).form); await b.post("/auto-sync", ORIGIN, { on: "1" });
+    const { form } = await preview(b); calls = []; await b.post("/sessions", ORIGIN, { ...form, do: "save", ...row(0, "Squat 90 kg 3×5") });
+    const asked = calls.map(({ method, url }) => `${method} ${new URL(url).pathname}`), count = (path: string) => asked.filter(call => call === path).length;
+    expect(count("GET /api/v1/athlete/0/events")).toBe(1); expect(count("GET /v1/workouts")).toBe(1); expect(count("PUT /v1/routines/routine-1")).toBe(1);
+  });
+  it("lists the person's own Hevy exercises for searching, and nobody else's", async () => {
+    hevyAccount([tuesday()]); const b = await matched(), list = await b.send("/exercises");
+    expect(JSON.parse(list.text)).toContainEqual(["Pull Up", "reps"]); expect(JSON.parse(list.text)).toContainEqual(["Squat (Barbell)", "weight reps"]);
+    expect(list.headers.get("Cache-Control")).toBe("private, max-age=600"); expect(list.headers.get("Vary")).toBe("Cookie");
+    expect((await new Browser().send("/exercises")).status).toBe(401);
+  });
   it("changes sets and weights for Hevy only, shows the result first, then sends it", async () => {
-    const hevy = hevyAccount([tuesday(), friday]), b = await matched(), { form } = await preview(b), { do: _, ...seen } = form;
-    const open = (await b.post("/sessions", ORIGIN, { ...seen, change: "0" })).text;
-    expect(open).toContain('name="line" value="Squat 100 kg 3×5, stay tight"'); expect(open).toContain('<option value="SQUAT001" selected>'); expect(open).toContain(">Cancel<"); expect(open).not.toContain("Send to Hevy</button>");
-    const saved = (await b.post("/sessions", ORIGIN, { ...form, do: "save", ...row(0, "Squat 95 kg 4×4, stay tight", "SQUAT001") })).text;
-    expect(saved).toContain("Change saved."); expect(saved).toContain("4 sets of 4 at 95 kg"); expect(saved).toContain("Your calendar still has the original"); expect(hevy.writes).toEqual([]);
+    const hevy = hevyAccount([tuesday(), friday]), b = await matched(), { form } = await preview(b);
+    const saved = (await b.post("/sessions", ORIGIN, { ...form, do: "save", ...row(0, "Squat 95 kg 4×4, stay tight") })).text;
+    expect(saved).toContain("Change saved."); expect(words(saved)).toContain("4 × 4 95 kg"); expect(saved).toContain("Your calendar still has the original"); expect(hevy.writes).toEqual([]);
     await b.post("/sessions", ORIGIN, { ...fields(saved), do: "send" });
     expect(hevy.routines[0].exercises).toMatchObject([{ sets: [{ weight_kg: 95, reps: 4 }, {}, {}, {}] }, {}]);
     expect((await b.send("/sessions")).text).toContain("In Hevy, ready to start");
     const back = await b.post("/sessions", ORIGIN, { ...(await preview(b)).form, do: "reset" });
-    expect(back.location).toBe("/sessions?event=1&notice=reset"); expect((await b.send(back.location!)).text).toContain("3 sets of 5 at 100 kg"); expect(await rows("SELECT * FROM edits")).toEqual([]);
+    expect(back.location).toBe("/sessions?event=1&notice=reset"); expect(words((await b.send(back.location!)).text)).toContain("3 × 5 100 kg"); expect(await rows("SELECT * FROM edits")).toEqual([]);
   });
   it("shows a change made in the same tap as sending, instead of sending it unseen", async () => {
     const hevy = hevyAccount([tuesday("- Squat 100 3×5")]), b = await matched(), { form } = await preview(b);
     const fixed = (await b.post("/sessions", ORIGIN, { ...form, do: "send", ...row(0, "Squat 100 kg 3×5") })).text;
-    expect(fixed).toContain("Check it, then send it"); expect(fixed).toContain("3 sets of 5 at 100 kg"); expect(hevy.writes).toEqual([]);
+    expect(fixed).toContain("Check it, then send it"); expect(words(fixed)).toContain("3 × 5 100 kg"); expect(hevy.writes).toEqual([]);
     expect((await b.post("/sessions", ORIGIN, { ...fields(fixed), do: "send" })).location).toContain("notice=sent");
   });
   it("swaps the Hevy exercise, and warns if the weight is then far from last time", async () => {
     const last = { exercises: [{ exercise_template_id: "BSSDB001", sets: [{ type: "normal", weight_kg: 12, reps: 8 }] }] };
     const hevy = hevyAccount([tuesday("- Barbell bulgarian split squat 40 kg 3×8")], { workouts: [last] }), b = await matched();
-    const { page, form } = await preview(b); expect(page).toContain("Change Bulgarian Split Squat (Barbell)"); expect(page).not.toContain("last time");
+    const { page, form } = await preview(b); expect(page).toContain("<b>Bulgarian Split Squat (Barbell)</b>"); expect(page).not.toContain("last time");
     const swap = { ...form, ...row(0, "Barbell bulgarian split squat 40 kg 3×8", "BSSDB001") };
     const asked = (await b.post("/sessions", ORIGIN, swap)).text; // Even when they tap send, a number that now looks wrong is shown first.
     expect(asked).toContain("far from your last workout"); expect(asked).toContain("You did 12 kg last time"); expect(hevy.writes).toEqual([]);
     expect(await rows("SELECT template_id FROM matches WHERE name_key LIKE '%bulgarian%'")).toEqual([{ template_id: "BSSDB001" }]);
     expect((await b.post("/sessions", ORIGIN, { ...fields(asked), do: "send" })).location).toContain("notice=sent"); expect(hevy.routines[0].exercises[0].exercise_template_id).toBe("BSSDB001");
   });
-  it("adds and removes exercises, and doesn't touch anything on cancel", async () => {
+  it("adds and removes exercises", async () => {
     hevyAccount([tuesday()]); const b = await matched(), { form } = await preview(b);
-    expect((await b.post("/sessions", ORIGIN, { ...form, do: "cancel", ...row(0, "") })).text).toContain("Squat (Barbell)"); expect(await rows("SELECT * FROM edits")).toEqual([]);
-    const added = (await b.post("/sessions", ORIGIN, { ...form, do: "save", ...row("new", "Squat 60 kg 1×10") })).text; expect(added).toContain("1 set of 10 at 60 kg");
-    const removed = (await b.post("/sessions", ORIGIN, { ...fields(added), do: "save", ...row(1, "") })).text; expect(removed).not.toContain("Change Pull Up"); expect(removed).not.toContain("changed while"); expect(removed).toContain("1 set of 10 at 60 kg");
+    const added = (await b.post("/sessions", ORIGIN, { ...form, do: "save", "name-new": "Squat", "weight-new": "60", "sets-new": "1", "reps-new": "10" })).text; expect(words(added)).toContain("1 × 10 60 kg");
+    const removed = (await b.post("/sessions", ORIGIN, { ...fields(added), remove: "1" })).text; expect(removed).not.toContain("<b>Pull Up</b>"); expect(removed).not.toContain("changed while"); expect(words(removed)).toContain("1 × 10 60 kg");
   });
   it("sends a saved change by itself with auto-sync on, until the calendar says something new", async () => {
     const hevy = hevyAccount([tuesday(), friday]), b = await matched();
@@ -1009,6 +1049,6 @@ describe("putting something right before it's sent", () => {
     hevyAccount([]); const b = new Browser(); await b.connect("hevy");
     const page = (await b.post("/try", ORIGIN, { text: "- Squat 60 kg 3×5" })).text;
     const changed = (await b.post("/try", ORIGIN, { text: "- Squat 60 kg 3×5", hash: fields(page).hash, do: "save", ...row(0, "Squat 70 kg 3×5", "SQUAT001") })).text;
-    expect(changed).toContain("- Squat 70 kg 3×5</textarea>"); expect(changed).toContain("3 sets of 5 at 70 kg"); expect(await rows("SELECT * FROM edits")).toEqual([]);
+    expect(changed).toContain("- Squat 70 kg 3×5</textarea>"); expect(words(changed)).toContain("3 × 5 70 kg"); expect(await rows("SELECT * FROM edits")).toEqual([]);
   });
 });

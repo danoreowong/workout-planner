@@ -22,6 +22,7 @@ export async function upcoming(account: Account, today: string): Promise<Planned
   const planned = await plannedSessions(await account.token("intervals"), today);
   return Promise.all(planned.map(async session => {
     const edit = account.edits.get(session.id);
-    return edit && edit.sourceHash === await sha256(session.description) ? { ...session, description: edit.text, original: session.description } : session;
+    if (!edit) return session;
+    return edit.sourceHash === await sha256(session.description) ? { ...session, description: edit.text, original: session.description } : { ...session, replaced: true };
   }));
 }

@@ -1,6 +1,6 @@
 import { EXAMPLE, EXAMPLE_LB, INSTRUCTIONS, LINES } from "../src/guide";
 import { describe, expect, it } from "vitest";
-import { changeLines, readPlan, type PlannedSet } from "../src/plan";
+import { changeLines, readPlan, type PlannedSet, fromFields, toFields, type Fields } from "../src/plan";
 import { type Match } from "../src/match";
 import { toRoutine } from "../src/routine";
 
@@ -180,6 +180,21 @@ describe("changing lines in place", () => {
     expect(exercises.map(({ name }) => name)).toEqual(["Squat"]);
     expect(problems.map(({ line }) => line)).toEqual(["Plank 2 min", "Farmer walk 40 m", "Warm-up squat 60 kg, 5 reps"]);
     expect(notes).toEqual(expect.arrayContaining(["10 min bike warm up", "Run 5 km easy"]));
+  });
+
+  it("gives the same exercise back after a trip through the boxes", () => {
+    for (const line of ["Squat 100 kg 3×5, stay tight", "Deadlift 100 kg 2×3, wu 40×5, 60×3, 60×2, only if the back feels normal", "Bulgarian split squat 10 kg 2×8 per leg", "OHP 95# 3x5, wu 45#x5", "Pull-ups +10 kg 3×5", "Pull-ups 3×8–10", "Plank 3 x 2 min", "Nordic curls 3×max", "Squat 102,5 kg 3×5 rest 2:30", "Pulldown straight after, 35 kg 2×8–10", "Squat 70% 3x5", "Squat (Barbell) 60 kg 1×10", "Row 24 kg 3×10, RIR 2, rest 100 s"]) {
+      const [exercise] = readPlan(`- ${line}`).exercises, made = fromFields(toFields(exercise)!, exercise.unit) as { line: string };
+      expect({ ...readPlan(`- ${made.line}`).exercises[0], line: "" }, line).toEqual({ ...exercise, line: "" });
+    }
+    expect(toFields(readPlan("- Squat 100 kg 1×5; 90 kg 2×5").exercises[0])).toBeNull();
+  });
+  it("never saves a box as something other than what was typed", () => {
+    const make = (typed: Partial<Fields>) => fromFields({ name: "Squat", weight: "100", sets: "3", reps: "5", warmup: "", rest: "", notes: "", ...typed }, "kg");
+    expect(make({ weight: "225 lb" })).toEqual({ line: "Squat 225 lb 3×5" }); expect(make({ weight: "" })).toEqual({ line: "Squat 3×5" });
+    expect(make({ warmup: "40 kg x 10; 70x5", rest: "1.5", reps: "8-10" })).toEqual({ line: "Squat 100 kg 3×8–10, wu 40×10, 70×5, rest 90 s" });
+    for (const [typed, field] of [[{ weight: "heavy" }, "weight"], [{ weight: "9999" }, "weight"], [{ sets: "20" }, "sets"], [{ reps: "10-8" }, "reps"], [{ warmup: "bar x 10" }, "warmup"], [{ warmup: "95 lb x 5" }, "warmup"], [{ rest: "90" }, "rest"], [{ notes: "then 3x10 press-ups" }, "notes"], [{ notes: "rest 90 s" }, "notes"], [{ name: "" }, "name"], [{ name: "Squat 3x5" }, "name"]] as const)
+      expect(make(typed), JSON.stringify(typed)).toMatchObject({ field, reason: expect.any(String) });
   });
 
   it("reads any text quickly, because one slow session could use up a whole run", () => {

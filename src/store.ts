@@ -102,9 +102,11 @@ export const toEdits = (rows: EditRow[]): Edits => new Map(rows.map(row => [row.
 
 /** Keeps the person's own version of a session, or drops it when it says the same as the calendar again. */
 export async function saveEdit(env: Env, userId: string, { id, date }: { id: string; date: string }, source: string, text: string): Promise<void> {
-  if (text === source) await env.DB.prepare("DELETE FROM edits WHERE user_id = ? AND event_id = ?").bind(userId, id).run();
+  if (text === source) await forgetEdit(env, userId, id);
   else await env.DB.prepare("INSERT OR REPLACE INTO edits (user_id, event_id, event_date, source_hash, text) VALUES (?, ?, ?, ?, ?)").bind(userId, id, date, await sha256(source), text).run();
 }
+
+export const forgetEdit = (env: Env, userId: string, eventId: string) => env.DB.prepare("DELETE FROM edits WHERE user_id = ? AND event_id = ?").bind(userId, eventId).run();
 
 export async function saveMatches(env: Env, userId: string, matches: Match[]): Promise<void> {
   if (!matches.length) return;

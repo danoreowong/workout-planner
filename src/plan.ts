@@ -232,6 +232,50 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   return { name, notes: cues.map(tidy).filter(Boolean).join(", "), sets: [...warmups(warmup, lb), ...sets], restSeconds, superset: prefix?.[1] ?? null, unit: lb ? "lb" : "kg" };
 }
 
+/** The weight as the person wrote it. */
+export const inUnit = (kg: number, unit: "kg" | "lb") => unit === "lb" ? Math.round(kg / 0.045359237) / 10 : kg;
+
+/** One line as separate boxes to fill in. `rest` is in minutes. `reps` may be 5, 8–10, max or, for a timed set, 45 s. */
+export type Fields = Record<"name" | "weight" | "sets" | "reps" | "warmup" | "rest" | "notes", string>;
+
+/** Null when the sets differ from each other, such as 1×5 then 2×3: those are changed as text. */
+export function toFields({ name, sets, unit, restSeconds, notes }: PlannedExercise): Fields | null {
+  const work = sets.filter(set => set.type === "normal"), [first] = work;
+  if (work.some(set => JSON.stringify(set) !== JSON.stringify(first))) return null;
+  const max = !first.seconds && !first.reps && !first.repRange;
+  return {
+    name, notes: max ? notes.replace(/^(?:amrap|max|failure)(?:, |$)/i, "") : notes, sets: String(work.length), weight: first.weightKg === null ? "" : String(inUnit(first.weightKg, unit)),
+    reps: first.seconds ? `${first.seconds} s` : first.repRange ? `${first.repRange.start}–${first.repRange.end}` : max ? "max" : String(first.reps),
+    warmup: sets.filter(set => set.type === "warmup").map(set => `${inUnit(set.weightKg!, unit)}×${set.reps}`).join(", "),
+    rest: restSeconds === null ? "" : String(Math.round(restSeconds / 0.6) / 100),
+  };
+}
+
+/** The line those boxes make, or which box is wrong and why. It's read back before it's used, so what's saved is always what was typed. */
+export function fromFields(typed: Fields, unit: "kg" | "lb", superset = ""): { line: string } | { reason: string; field: keyof Fields } {
+  const plain = (text: string) => text.replace(/\s+/g, " ").trim().replace(/[-–—]/g, "–").replace(/(\d) ?[x*] ?(?=\d)/gi, "$1×").replace(/,(?=\d)/g, ".").toLowerCase();
+  // A unit typed with the number wins: "225 lb" is never read as 225 kg.
+  const units = (text: string) => (text.match(/kg|lb|#/gi) ?? []).map(found => isLb(found) ? "lb" as const : "kg" as const);
+  unit = units(typed.weight)[0] ?? unit;
+  const { name, notes } = typed, weight = plain(typed.weight).replace(/ ?(?:kgs?|lbs?|#)$/, ""), sets = plain(typed.sets), rest = plain(typed.rest).replace(/ ?min$/, "");
+  const reps = plain(typed.reps).replace(/^(?:amrap|failure)$/, "max").replace(/^(\d+) ?min$/, (_, min) => `${min * 60} s`).replace(/^(\d+) ?s(?:ec)?$/, "$1 s").replace(/^(\d+)–\1$/, "$1");
+  const warmup = typed.warmup.replace(/\s+/g, " ").trim().replace(/ ?(?:kgs?|lbs?|#)\b/gi, "").split(/[,;] ?(?=\d+(?:[.,]\d+)? ?[x×*])/i).filter(Boolean).map(plain);
+  const number = /^\d*\.?\d*$/, [low, high = low] = reps.split("–").map(Number), wrong = (field: keyof Fields, reason: string) => ({ field, reason });
+  if (!name.trim()) return wrong("name", "Give the exercise a name.");
+  if (!number.test(weight)) return wrong("weight", "Weight needs to be a number, or empty for bodyweight.");
+  if (Number(weight) * (unit === "lb" ? 0.45359237 : 1) > MAX_KG) return wrong("weight", `${weight} ${unit} looks too heavy to be right.`);
+  if (!/^\d+$/.test(sets) || Number(sets) < 1 || Number(sets) > MAX_SETS) return wrong("sets", `Sets can be 1 to ${MAX_SETS}.`);
+  if (/^\d+ s$/.test(reps) ? !parseInt(reps) || parseInt(reps) > MAX_SECONDS : reps !== "max" && (!/^\d+(?:–\d+)?$/.test(reps) || low < 1 || high < low || high > MAX_REPS)) return wrong("reps", "Reps can be a number like 5, a range like 8–10, max, or a time like 45 s.");
+  if (warmup.some(set => !/^\d+(?:\.\d+)?×\d+$/.test(set))) return wrong("warmup", "Write warm-ups as weight × reps, such as 40x10, 70x5.");
+  if (units(typed.warmup).some(other => other !== unit)) return wrong("warmup", `Use ${unit} here too, like the weight above.`);
+  if (!number.test(rest) || Number(rest) * 60 > MAX_SECONDS) return wrong("rest", "Rest is in minutes, such as 3 or 1.5.");
+  const line = [`${superset}${name.trim()}${Number(weight) ? ` ${weight} ${unit}` : ""} ${sets}×${reps}`, warmup.length ? `wu ${warmup.join(", ")}` : "", Number(rest) ? `rest ${Math.round(Number(rest) * 60)} s` : "", notes.trim()].filter(Boolean).join(", ");
+  const { exercises: [read], problems } = readPlan(`- ${line}`), back = read && !problems.length && toFields(read);
+  if (back && back.name === tidy(name) && back.notes === tidy(notes) && Number(back.weight) === Number(weight) && back.sets === String(Number(sets)) && back.reps === reps.replace(/\b0+(?=\d)/g, "") && read.restSeconds === (Number(rest) ? Math.round(Number(rest) * 60) : null)
+    && back.warmup === warmup.map(set => set.split("×").map(Number).join("×")).join(", ")) return { line };
+  return wrong(notes.trim() && (!back || back.name === tidy(name)) ? "notes" : "name", "This reads as part of the sets or weight. Try it in words only.");
+}
+
 function group(match: RegExpExecArray, weightKg: number | null): PlannedSet[] {
   const [, count, low, high, unit] = match, n = Number(count);
   if (n < 1 || n > MAX_SETS) throw new Unclear(`${n} sets looks wrong. Write sets first, then reps, such as 3×8.`);

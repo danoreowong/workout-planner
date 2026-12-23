@@ -40,6 +40,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/routine.ts` | Turns those into the routine Hevy takes |
 | `src/guide.ts` | Instructions people can give their own AI assistant, so it writes sessions the reader understands |
 | `src/crypto.ts` | Token encryption (AES-256-GCM) |
+| `src/script.ts` | The one script: saves in place and searches exercises while someone types. Every page works without it |
 | `src/pages.ts`, `src/style.ts`, `src/logo.ts`, `src/font.ts` | The pages |
 | `src/assets.ts` | Serves the styles, logo and font at addresses that change with their content |
 | `migrations/` | Database schema |
