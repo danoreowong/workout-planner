@@ -9,7 +9,8 @@ export class ProviderError extends Error {
 }
 /** The person has to approve access again. */
 export class AccessEnded extends Error {
-  constructor(readonly provider: Provider) { super(`${provider} access has ended`); }
+  /** `refused` when the service itself said the stored token is no good any more. */
+  constructor(readonly provider: Provider, readonly refused = false) { super(`${provider} access has ended`); }
 }
 
 const TIMEOUT_MS = 8_000, WRITE_TIMEOUT_MS = 20_000;
@@ -49,8 +50,8 @@ async function requestGrant(env: Env, provider: Provider, fields: Record<string,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 400 && fields.refresh_token) throw new AccessEnded(provider);
+    const { error } = await readJson(response).catch(() => ({ error: null }));
+    if (response.status === 400 && fields.refresh_token) throw new AccessEnded(provider, error === "invalid_grant");
     throw new ProviderError(`${provider} token request returned ${response.status}`);
   }
   const data = await readJson(response);

@@ -46,7 +46,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const session = cookies.get(SESSION);
   const user = () => session ? userForSession(env, session) : Promise.resolve(null);
 
-  if (pathname === "/demo" && ["GET", "HEAD", "POST"].includes(request.method)) return showDemo(env, request, await user());
+  const ours = request.headers.get("Origin") === env.APP_ORIGIN, blocked = () => messagePage("Request blocked", "That request didn't come from this site.", 403);
+
+  if (pathname === "/demo" && ["GET", "HEAD", "POST"].includes(request.method)) {
+    if (request.method === "POST" && !ours) return blocked();
+    const current = await user();
+    return (request.method === "POST" && await tooMany(env, request, current)) || showDemo(env, request, current);
+  }
 
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") {
@@ -75,14 +81,16 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (!isReady(env, provider)) return messagePage("Not open yet", "This sign-in isn't set up yet. Check back soon.", 503);
       const current = provider === "intervals" ? await user() : null;
       if (provider === "intervals" && !current) return goHome("sign_in_first");
-      return auth[2] ? finishAuth(env, provider, searchParams, cookies, current) : startAuth(env, provider);
+      return auth[2] ? await tooMany(env, request, current) ?? finishAuth(env, provider, searchParams, cookies, current) : startAuth(env, provider);
     }
   }
 
   if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches/forget", "/sessions", "/auto-sync", "/sync", "/try"].includes(pathname)) {
-    if (request.headers.get("Origin") !== env.APP_ORIGIN) return messagePage("Request blocked", "That request didn't come from this site.", 403);
+    if (!ours) return blocked();
     const current = await user();
     if (!session || !current) return goHome("sign_in_first", [clear(SESSION)]);
+    const refused = await tooMany(env, request, current);
+    if (refused) return refused;
     if (pathname === "/sign-out") {
       await endSession(env, session);
       return goHome("signed_out", [clear(SESSION)]);
@@ -116,6 +124,15 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   return messagePage("Page not found", "There's nothing at this address.", 404);
+}
+
+/**
+ * Asked before every form and sign-in attempt, because database writes and sign-ins come out of limits everyone here shares.
+ * Sixty a minute is far more than a person needs. Reading a page isn't counted: it only uses that person's own Hevy allowance.
+ */
+async function tooMany(env: Env, request: Request, user: User | null): Promise<Response | null> {
+  const { success } = await env.LIMITER.limit({ key: user?.id ?? request.headers.get("CF-Connecting-IP") ?? "unknown" });
+  return success ? null : messagePage("That's a lot of requests", "Nothing was changed by this one. Please wait a minute, then try again.", 429);
 }
 
 /** Every planned session, with one of them open to check, change and send. A submitted form is applied first and the result shown in the same reply. */
@@ -233,7 +250,7 @@ async function tryIt(env: Env, user: User, today: string, form: URLSearchParams 
 /** Without the webhook secret, auto-sync couldn't hear about calendar changes, so it isn't offered. */
 const autoReady = (env: Env) => Boolean(env.INTERVALS_WEBHOOK_SECRET);
 
-/** Open to everyone. Changes nothing, so it needs no sign-in or same-origin check. */
+/** Open to everyone, and changes nothing. */
 async function showDemo(env: Env, request: Request, user: User | null): Promise<Response> {
   const form = request.method === "POST" ? await readForm(request) : new URLSearchParams();
   return demoPage(env, user, demo(todayFor(request), (form.get("text") ?? DEMO_A).slice(0, MAX_TYPED), form.get("done") === "1"));
@@ -274,6 +291,8 @@ async function finishAuth(env: Env, provider: Provider, params: URLSearchParams,
     await saveConnection(env, user!.id, provider, grant);
     return redirect("/sessions?notice=connected", [done]);
   }
+  const before = cookies.get(SESSION);
+  if (before) await endSession(env, before); // So a replaced sign-in can't be used again.
   return goHome("signed_in", [done, cookie(SESSION, await signIn(env, grant), SESSION_DAYS * 86_400)]);
 }
 

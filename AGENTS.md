@@ -12,6 +12,8 @@ Public, multi-user Cloudflare Worker that turns planned gym sessions from interv
 - intervals.icu access is CALENDAR:READ. Never write to it.
 - Hevy developer terms: no combining data across users, no AI training, delete data as soon as a user disconnects. Ask only for scopes in use.
 - If what the app stores changes, update the privacy notice in `src/pages.ts` in the same change.
+- Text in a session, exercise or routine name comes from other people's accounts: `escape()` it on every page. `readPlan` must stay quick for any text, because one slow session can use up a whole run.
+- Every form and sign-in attempt goes through `tooMany` first, so one person can't use up limits everyone shares.
 - Free plan limits: 10 ms CPU and 50 subrequests per invocation, D1 queries included.
 
 Run `npm run check` and `npm test` for code changes. After changing `wrangler.jsonc` or `.dev.vars.example`, run `npm run types`. No runtime dependencies without a good reason; dev dependencies stay pinned.

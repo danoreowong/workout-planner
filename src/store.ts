@@ -4,7 +4,7 @@ import { AccessEnded, ProviderError, refreshHevy, type Grant, type Provider } fr
 
 const DAY = 86_400_000;
 export const SESSION_DAYS = 30;
-const INACTIVE_DAYS = 365;
+const INACTIVE_DAYS = 365, ENDED_DAYS = 30;
 
 export type User = { id: string; connected: Provider[] };
 const context = (userId: string, provider: Provider, field: "access" | "refresh") => `${userId}:${provider}:${field}`;
@@ -78,7 +78,11 @@ export async function currentToken(env: Env, userId: string, provider: Provider,
 }
 
 async function renew(env: Env, userId: string, sealed: string): Promise<string> {
-  const grant = await refreshHevy(env, await open(env.TOKEN_KEY, sealed, context(userId, "hevy", "refresh")));
+  const grant = await refreshHevy(env, await open(env.TOKEN_KEY, sealed, context(userId, "hevy", "refresh"))).catch(async error => {
+    // Access was ended in Hevy. The rest is kept for a while, in case they connect again.
+    if (error instanceof AccessEnded && error.refused) await env.DB.prepare("DELETE FROM connections WHERE user_id = ? AND provider = 'hevy' AND refresh_token = ?").bind(userId, sealed).run();
+    throw error;
+  });
   const access = await seal(env.TOKEN_KEY, grant.accessToken, context(userId, "hevy", "access"));
   const refresh = await seal(env.TOKEN_KEY, grant.refreshToken!, context(userId, "hevy", "refresh"));
   // Saved before use. The last condition leaves a newer sign-in alone.
@@ -124,7 +128,7 @@ export async function cleanUp(env: Env): Promise<{ sessions: number; users: numb
   const now = Date.now();
   const [sessions, users] = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
-    env.DB.prepare("DELETE FROM users WHERE last_seen_at < ? RETURNING id").bind(now - INACTIVE_DAYS * DAY),
+    env.DB.prepare("DELETE FROM users WHERE last_seen_at < ?1 OR (last_seen_at < ?2 AND id NOT IN (SELECT user_id FROM connections WHERE provider = 'hevy')) RETURNING id").bind(now - INACTIVE_DAYS * DAY, now - ENDED_DAYS * DAY),
     ...["done", "edits"].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE event_date < ?`).bind(new Date(now - 30 * DAY).toISOString().slice(0, 10))),
   ]);
   return { sessions: sessions.meta.changes, users: users.results.length };

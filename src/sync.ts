@@ -45,20 +45,21 @@ export const dayIn = (timeZone: string, at = Date.now()) => typeof Temporal === 
 const DAY_STARTS = 3 * 3_600_000;
 const BUSY = 90_000, MAX_ATTEMPTS = 8, PER_RUN = 2;
 
-/** Runs every few minutes: starts new days, then handles whoever is due. A few at a time, to stay within the free plan's request limit. */
+/** Runs every few minutes: starts new days, then handles whoever is due. A few at a time, to stay within the free plan's request limit. Whoever failed last time goes last, so one person's trouble never holds up the rest. */
 export async function runDue(env: Env): Promise<void> {
   const { results: zones } = await env.DB.prepare("SELECT DISTINCT time_zone FROM sync WHERE auto = 1").all<{ time_zone: string }>();
   if (!zones.length) return;
   await env.DB.batch(zones.map(({ time_zone }) => env.DB.prepare("UPDATE sync SET due_at = ?1 WHERE auto = 1 AND time_zone = ?2 AND due_at IS NULL AND coalesce(synced_day, '') < ?3")
     .bind(Date.now(), time_zone, dayIn(time_zone, Date.now() - DAY_STARTS))));
-  const { results } = await env.DB.prepare("SELECT user_id FROM sync WHERE auto = 1 AND due_at <= ?1 AND coalesce(busy_until, 0) <= ?1 ORDER BY due_at LIMIT ?2")
+  const { results } = await env.DB.prepare("SELECT user_id FROM sync WHERE auto = 1 AND due_at <= ?1 AND coalesce(busy_until, 0) <= ?1 ORDER BY attempts, due_at LIMIT ?2")
     .bind(Date.now(), PER_RUN).all<{ user_id: string }>();
   for (const { user_id } of results) await syncIfDue(env, user_id);
 }
 
 export async function syncIfDue(env: Env, userId: string): Promise<void> {
   const now = Date.now();
-  const claim = await env.DB.prepare("UPDATE sync SET busy_until = ?1 WHERE user_id = ?2 AND auto = 1 AND due_at <= ?3 AND coalesce(busy_until, 0) <= ?3 RETURNING due_at, attempts, time_zone")
+  // Counted before starting: a try that uses up its processing time is stopped without getting to say so.
+  const claim = await env.DB.prepare("UPDATE sync SET busy_until = ?1, attempts = attempts + 1 WHERE user_id = ?2 AND auto = 1 AND due_at <= ?3 AND coalesce(busy_until, 0) <= ?3 RETURNING due_at, attempts, time_zone")
     .bind(now + BUSY, userId, now).first<{ due_at: number; attempts: number; time_zone: string }>();
   if (!claim) return;
   const today = dayIn(claim.time_zone, now - DAY_STARTS);
@@ -66,13 +67,14 @@ export async function syncIfDue(env: Env, userId: string): Promise<void> {
   const finish = (held: Held | null) => env.DB.prepare(
     "UPDATE sync SET busy_until = NULL, due_at = CASE WHEN due_at = ?1 THEN NULL ELSE due_at END, attempts = 0, synced_at = ?2, synced_day = ?3, held = ?4 WHERE user_id = ?5",
   ).bind(claim.due_at, Date.now(), today, held, userId).run();
+  if (claim.attempts > MAX_ATTEMPTS) { await finish("failed"); return; }
   try {
     await finish(await syncOnce(env, userId, today));
   } catch (error) {
     if (error instanceof AccessEnded) { await finish("access"); return; }
-    if (claim.attempts + 1 >= MAX_ATTEMPTS) await finish("failed");
-    else await env.DB.prepare("UPDATE sync SET busy_until = NULL, attempts = attempts + 1, due_at = max(due_at, ?) WHERE user_id = ?").bind(Date.now() + 5 * 60_000 * 2 ** claim.attempts, userId).run();
-    console.error(JSON.stringify({ event: "sync_failed", attempt: claim.attempts + 1, error: error instanceof Error ? error.message : "unknown" }));
+    if (claim.attempts >= MAX_ATTEMPTS) await finish("failed");
+    else await env.DB.prepare("UPDATE sync SET busy_until = NULL, due_at = max(due_at, ?) WHERE user_id = ?").bind(Date.now() + 5 * 60_000 * 2 ** (claim.attempts - 1), userId).run();
+    console.error(JSON.stringify({ event: "sync_failed", attempt: claim.attempts, error: error instanceof Error ? error.message : "unknown" }));
   }
 }
 

@@ -407,10 +407,11 @@ export function privacyPage(env: Env): Response {
     ["ID and date of each planned session you've done", "Hevy and intervals.icu", "To move on to your next session. Deleted 30 days after the session"],
     ["Whether auto-sync is on, when it last ran and whether it's waiting for you", "You", "To sync the way you chose"],
     ["Your time zone, estimated from your internet connection when you turn auto-sync on or off", "Cloudflare", "To know when your day starts"],
+    ["Your internet (IP) address", "Your browser", "To slow down anyone sending far too many requests before they sign in. Counted for a minute by Cloudflare, not stored by the app"],
   ];
   return page("Privacy notice – Workout Planner", `<article>
 <h1>Privacy notice</h1>
-<p>Last updated: 22 December 2026</p>
+<p>Last updated: 23 December 2026</p>
 <p>Workout Planner copies planned gym sessions from your intervals.icu calendar into your Hevy account as routines. It is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
 <h2>What the app collects</h2>
 <table><thead><tr><th scope="col">Data</th><th scope="col">From</th><th scope="col">Why</th></tr></thead><tbody>
@@ -428,7 +429,7 @@ ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("\n")}
 <h2>Security</h2>
 <p>Tokens are encrypted at rest and used only on the server, never in your browser. All traffic uses HTTPS.</p>
 <h2>How long it is kept</h2>
-<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
+<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>When you end access in Hevy's own settings, the Hevy tokens are deleted as soon as Hevy turns the app away, and the rest 30 days after your last visit unless you connect again.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
 <h2>Your rights</h2>
 <p>You can ask to see, correct or delete your data, object to its use, or take a copy. You can end access at any time by deleting your account here, or in your Hevy or intervals.icu settings. To make a request, ${contact}. You can also complain to the Information Commissioner's Office at <a href="https://ico.org.uk">ico.org.uk</a>.</p>
 <h2>Children</h2>

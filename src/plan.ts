@@ -113,9 +113,10 @@ function looksLikeExercise(text: string): boolean {
 }
 
 function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null {
+  // One space at a time: a long run of them made the patterns below take seconds.
+  line = line.replace(/\s+/g, " ");
   const prefix = /^([A-Z])\d[.):]?\s+(?=\D)/.exec(line);
-  let text = (prefix ? line.slice(prefix[0].length) : line)
-;
+  let text = prefix ? line.slice(prefix[0].length) : line;
   // Each check below is a plain search that saves starting up a much larger pattern.
   if (/set/i.test(text)) text = text.replace(SETS_OF, "$1×");
 

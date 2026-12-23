@@ -158,4 +158,14 @@ describe("changing lines in place", () => {
     expect(readPlan(changeLines(text, [{ at: problem.at, line: problem.line + ", slow" }])).exercises.map(e => e.name)).toEqual(["Squat", "Row"]);
     expect(changeLines("", [{ at: null, line: "Squat 60 kg 3×5" }])).toBe("- Squat 60 kg 3×5");
   });
+
+  it("reads any text quickly, because one slow session could use up a whole run", () => {
+    const lines = ["- rest wu 3x5 " + " \t".repeat(190) + "3x5", "- Squat" + " ".repeat(380) + "60 kg 3x5", "- " + "3x5;".repeat(95), "- " + "@ 1,".repeat(95), "1–1 ".repeat(99), "- " + "60 kg ".repeat(65) + "rest 90s"];
+    for (const line of lines) {
+      const text = Array(100).fill(line).join("\n"), started = performance.now();
+      readPlan(text);
+      expect(performance.now() - started, JSON.stringify(line.slice(0, 30))).toBeLessThan(400);
+    }
+    expect(readPlan("- Squat   60  kg   3 × 5").exercises[0]).toMatchObject({ name: "Squat", line: "Squat   60  kg   3 × 5" });
+  });
 });
