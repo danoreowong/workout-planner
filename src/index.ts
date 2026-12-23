@@ -55,7 +55,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (pathname === "/settings" || pathname === "/try" || pathname === "/try/sent") {
       const current = await user();
       if (!current) return pathname === "/try" ? redirect("/demo") : goHome("sign_in_first");
-      if (pathname === "/settings") return settingsPage(env, current);
+      if (pathname === "/settings") return settingsPage(env, current, await readMatches(env, current.id), searchParams.get("notice"));
       return pathname === "/try" ? tryIt(env, current, todayFor(request), null) : trySentPage(env, current, day(todayFor(request), true));
     }
     if (pathname === "/privacy") return privacyPage(env);
@@ -91,7 +91,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (pathname === "/matches/forget") {
       const form = await readForm(request);
       await forgetMatch(env, current.id, form.get("key") ?? "", form.get("kind") ?? "");
-      return redirect("/sessions?notice=forgotten");
+      return redirect("/settings?notice=forgotten");
     }
     if (pathname === "/auto-sync") {
       const on = (await readForm(request)).get("on") === "1";

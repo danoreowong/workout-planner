@@ -289,7 +289,11 @@ describe("your gym sessions", () => {
       { name_key: "cossack squat", kind: "weight", template_id: "SQUAT001" }, { name_key: "pull up", kind: "reps", template_id: "PULLUP01" }, { name_key: "pull up", kind: "weight", template_id: "PULLUP02" }, { name_key: "squat", kind: "weight", template_id: "SQUAT001" },
     ]);
     calls = []; await b.send("/sessions"); expect(calls.some(call => call.url.includes("exercise_templates"))).toBe(false);
-    expect((await b.post("/matches/forget", ORIGIN, { key: "squat", kind: "weight" })).location).toBe("/sessions?notice=forgotten");
+    expect((await b.send("/sessions")).text).not.toContain("/matches/forget"); // Only in settings: there's nothing to do with it on the way to a session.
+    const settings = (await b.send("/settings")).text;
+    expect(settings).toContain("“squat” is <b>Squat (Barbell)</b>"); expect(settings).toContain("“pull up” no weight is <b>Pull Up</b>"); expect(settings).toContain("“pull up” with weight is <b>Pull Up (Weighted)</b>");
+    expect((await b.post("/matches/forget", ORIGIN, { key: "squat", kind: "weight" })).location).toBe("/settings?notice=forgotten");
+    expect((await b.send("/settings?notice=forgotten")).text).not.toContain("“squat”");
     await b.post("/account/delete"); expect(await rows("SELECT * FROM matches")).toEqual([]);
   });
   it("only saves real exercises that fit the sets", async () => {
