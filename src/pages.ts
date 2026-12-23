@@ -197,7 +197,12 @@ const SESSION_NOTICES: Record<string, string> = {
   refused: "Hevy didn't accept this routine, so nothing was changed. Please try again, or check the exercises.",
   unknown: "Hevy didn't confirm this in time. It may have worked, so check Hevy. If it isn't there, wait a minute and send again.",
 };
-const sessionNotice = (notice: string | null) => notice && Object.hasOwn(SESSION_NOTICES, notice) ? `<p class="notice" role="status">${SESSION_NOTICES[notice]}</p>` : "";
+/** With a link to the line it's about, which may be a long way down on a phone. */
+function sessionNotice(notice: string | null, rows: Row[] = []): string {
+  if (!notice || !Object.hasOwn(SESSION_NOTICES, notice)) return "";
+  const about = notice === "choose" || notice === "some" ? rows.find(row => row.open && row.at !== null) : notice === "check" ? rows.find(row => row.last) : undefined;
+  return `<p class="notice" role="status">${SESSION_NOTICES[notice]}${about ? ` <a href="#line-${about.at}">Go to it</a>` : ""}</p>`;
+}
 
 export function sessionsPage(view: SessionsView): Response {
   const { sessions, open, matches, sync } = view;
@@ -210,7 +215,7 @@ export function sessionsPage(view: SessionsView): Response {
   const isOpen = ({ session }: Listed) => session.id === open?.session.id, opened = sessions.find(isOpen), others = sessions.filter(item => !isOpen(item));
   // The offer comes right after a first real send. Before that, it would only be in the way.
   const syncFirst = sync && (sync.auto || current?.state === "sent");
-  return page("Your next gym session – Workout Planner", `${sessionNotice(notice)}<h1>Your next gym session</h1>
+  return page("Your next gym session – Workout Planner", `${sessionNotice(notice, open?.rows)}<h1>Your next gym session</h1>
 ${syncFirst && (held || !sync.auto) ? syncSection(sync) : ""}
 ${open && opened ? editorSection(open, "/sessions", `<input type="hidden" name="event" value="${escape(open.session.id)}">`, after(opened)) : ""}
 ${others.map(item => sessionLine(item, matches, after(item))).join("\n")}
@@ -275,7 +280,10 @@ function sessionLine({ session, plan, state }: Listed, matches: Matches, after: 
 <p>${whereItIs(session, state, toCheck && after !== null ? null : after)}${toCheck ? ` ${toCheck === 1 ? "1 thing" : `${toCheck} things`} to check first.` : ""}</p></div></section>`;
 }
 
-/** The session as it will be in Hevy. Every line can be changed where it stands, and one tap sends it. */
+/**
+ * The session as it will be in Hevy. Every line can be changed where it stands, and one tap sends it.
+ * Pages open wherever the answer to a tap is: "Change" goes to that exercise, and everything else to the message about what happened.
+ */
 function editorSection(view: EditorView, action: string, carried: string, after: string | null): string {
   const { session, plan, rows, matches, assumed, adding, templates, hash, routine, state, seen, replaces, update, changedInHevy, handOver } = view;
   const editing = adding && rows.length > 0 || rows.some(({ open, match, exercise }) => open && exercise && match), typed = session.typed;
@@ -283,17 +291,17 @@ function editorSection(view: EditorView, action: string, carried: string, after:
   const queued = after && state !== "sent" && state !== "changed", send = !editing && state !== "sent" && plan.exercises.length > 0;
   const where = queued ? "" : replaces === null ? handOver ? "" : "This makes a new routine in a Hevy folder called “Up next”."
     : update ? `This updates the routine “${escape(replaces)}”.` : `This replaces “${escape(replaces)}” in the routine this app fills. Workouts you've already logged aren't affected.`;
-  return `<section class="split session" id="session"><h2>${typed ? "In Hevy" : day(session.date, true)}</h2><form method="post" action="${action}#session">${carried}
+  return `<section class="split session"><h2>${typed ? "In Hevy" : day(session.date, true)}</h2><form method="post" action="${action}${typed ? "#result" : ""}">${carried}
 ${seen ? `<input type="hidden" name="seen" value="${seen}">` : ""}<input type="hidden" name="hash" value="${hash ?? ""}"><button name="do" value="save" hidden>Save</button>
 <h3>${escape(typed ? sessionTitle(session) : session.name || "Gym session")}</h3>
 ${typed ? "" : `<p>${whereItIs(session, state, after)}</p>`}
 ${session.original === undefined || typed ? "" : `<p>You changed this here. Your calendar still has the original. <button class="link inline" name="do" value="reset">Use the calendar version</button></p>`}
 ${assumed.length && !editing ? "<p>Check that each name below is the exercise you meant. You only do this once per name.</p>" : ""}
-<ul class="rows">${rows.map((row, i) => rowItem(row, i, matches, Boolean(typed))).join("\n")}
-${adding ? `<li><fieldset><legend>Add an exercise</legend>${hiddenFields("new")}<input type="hidden" name="pick"><input type="hidden" name="other"><label for="new">Name, weight, sets × reps</label><input id="new" name="line" maxlength="400" placeholder="Face pull 15 kg 3×15" autocomplete="off"></fieldset></li>` : ""}</ul>
+<ul class="rows">${rows.map((row, i) => rowItem(row, i, action, Boolean(typed))).join("\n")}
+${adding ? `<li id="add"><fieldset><legend>Add an exercise</legend>${hiddenFields("new")}<input type="hidden" name="pick"><input type="hidden" name="other"><label for="new">Name, weight, sets × reps</label><input id="new" name="line" maxlength="400" placeholder="Face pull 15 kg 3×15" autocomplete="off"></fieldset></li>` : ""}</ul>
 ${templates.length ? `<datalist id="exercises">${templates.map(({ title }) => `<option value="${escape(title)}">`).join("")}</datalist>` : ""}
 ${editing ? `<p class="row"><button name="do" value="save">Save</button><button class="quiet" name="do" value="cancel">Cancel</button></p>`
-    : `<p><button class="link" name="change" value="new">Add an exercise</button></p>`}
+    : `<p><button class="link" name="change" value="new" formaction="${action}#add">Add an exercise</button></p>`}
 ${plan.exercises.some(({ restSeconds }) => restSeconds === null) && !editing ? `<p>Rest is ${minutes(DEFAULT_REST)} unless your plan says otherwise, such as “rest 3 min”.</p>` : ""}
 ${notes.length ? `<p class="routine-notes">${notes.map(escape).join("<br>")}</p>` : ""}
 ${send ? `${changedInHevy ? "<p><strong>You've changed this routine in Hevy</strong> since it was last sent. Sending replaces your changes.</p>" : ""}
@@ -306,17 +314,17 @@ ${where ? `<p>${where}</p>` : ""}
 
 const hiddenFields = (at: number | string) => `<input type="hidden" name="at" value="${at}">`;
 
-function rowItem({ at, line, exercise, problem, match, last, open, options }: Row, i: number, matches: Matches, typed: boolean): string {
+function rowItem({ at, line, exercise, problem, match, last, open, options }: Row, i: number, action: string, typed: boolean): string {
   const lineField = `<label for="line${i}">In your plan</label><input id="line${i}" name="line" value="${escape(line)}" maxlength="400" autocomplete="off" spellcheck="false">`;
   if (!exercise) return `<li>${at === null ? `<p><strong>Not included:</strong> “${escape(line)}” ${escape(problem!)}</p>`
-    : `<fieldset><legend>This line isn't included yet</legend>${hiddenFields(at)}<input type="hidden" name="pick"><input type="hidden" name="other"><p>${escape(problem!)}</p>${lineField}<button class="quiet" name="do" value="save">Fix this line</button></fieldset>`}</li>`;
+    : `<fieldset id="line-${at}"><legend>This line isn't included yet</legend>${hiddenFields(at)}<input type="hidden" name="pick"><input type="hidden" name="other"><p>${escape(problem!)}</p>${lineField}<button class="quiet" name="do" value="save">Fix this line</button></fieldset>`}</li>`;
   const sets = `${escape(describeSets(exercise))}, ${minutes(exercise.restSeconds ?? DEFAULT_REST)} rest${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}${last ? `<br><strong>You did ${escape(last)} last time. Is this right?</strong>` : ""}`;
-  if (!open) return `<li class="row-item"><div><b>${escape(match!.title)}</b><br>${sets}</div><button class="link" name="change" value="${at}" aria-label="Change ${escape(match!.title)}">Change</button></li>`;
+  if (!open) return `<li class="row-item" id="line-${at}"><div><b>${escape(match!.title)}</b><br>${sets}</div><button class="link" name="change" value="${at}" formaction="${action}#line-${at}" aria-label="Change ${escape(match!.title)}">Change</button></li>`;
   const select = `<label for="pick${i}">Exercise in Hevy</label>
 <select id="pick${i}" name="pick">${match ? "" : `<option value="">${options.length ? "Choose one" : "No close match, search below"}</option>`}${options.map(({ id, title }) => `<option value="${escape(id)}"${id === match?.templateId ? " selected" : ""}>${escape(title)}</option>`).join("")}</select>
 <details${options.length ? "" : " open"}><summary>Not in this list?</summary><label for="other${i}">Search all your Hevy exercises</label><input id="other${i}" name="other" list="exercises" maxlength="200" autocomplete="off"></details>
 <p class="hint">Used whenever your plan says “${escape(exercise.name)}”.</p>`;
-  return `<li><fieldset><legend>${match ? `Change ${escape(match.title)}` : `What is “${escape(exercise.name)}” in Hevy?`}</legend>${hiddenFields(at!)}
+  return `<li id="line-${at}"><fieldset><legend>${match ? `Change ${escape(match.title)}` : `What is “${escape(exercise.name)}” in Hevy?`}</legend>${hiddenFields(at!)}
 ${select}
 ${match ? `${lineField}<p class="hint">${typed ? "" : "Only for this session. Your calendar stays as it is. "}Clear it to leave the exercise out.</p>` : `<input type="hidden" name="line" value="${escape(line)}"><p>${sets}</p>`}</fieldset></li>`;
 }
@@ -362,11 +370,11 @@ export function tryPage(notice: string | null, view: EditorView): Response {
   const text = escape(view.session.description);
   return page("Try an example session – Workout Planner", `<h1>Try an example session</h1>
 <p class="lead">This is how a gym session looks on an intervals.icu calendar. Send it to Hevy as it is, or change it first.</p>
-<section class="split"><h2>The plan</h2><form method="post" action="/try#session">
+<section class="split"><h2>The plan</h2><form method="post" action="/try#result">
 <label for="text">One exercise per line, starting with a dash</label>
 <textarea id="text" name="text" rows="9" maxlength="5000" spellcheck="false">${text}</textarea>
 <button class="quiet">Read my changes</button></form></section>
-${sessionNotice(notice)}${editorSection(view, "/try", `<input type="hidden" name="text" value="${text}">`, null)}`, 200, SETTINGS);
+<div id="result">${sessionNotice(notice, view.rows)}${editorSection(view, "/try", `<input type="hidden" name="text" value="${text}">`, null)}</div>`, 200, SETTINGS);
 }
 
 export const trySentPage = (env: Env, user: User, date: string) => page("Sent to Hevy – Workout Planner", `<h1>It's in Hevy</h1>

@@ -900,6 +900,16 @@ describe("the demo", () => {
 
 describe("putting something right before it's sent", () => {
   const row = (at: number | "new", line: string, pick = "", other = "") => ({ at: String(at), line, pick, other });
+  it("opens the page where the answer is: at the line being changed, or at the message", async () => {
+    hevyAccount([tuesday("- Squat 100 kg 3×5\n- Zercher carry 40 kg 3×5")]); const b = await matched(), { page, form } = await preview(b);
+    const to = page.match(/name="change" value="0" formaction="\/sessions#([\w-]+)"/)![1];
+    expect((await b.post("/sessions", ORIGIN, { ...form, change: "0" })).text).toContain(`id="${to}"`);
+    expect(page).toContain('<form method="post" action="/sessions">');
+    const asked = (await b.post("/sessions", ORIGIN, form)).text, link = asked.match(/class="notice"[^\n]*href="#([\w-]+)">Go to it/)![1];
+    expect(asked.indexOf(`id="${link}"`)).toBeGreaterThan(-1); expect(asked.slice(asked.indexOf(`id="${link}"`))).toMatch(/^[^]{0,60}What is “Zercher carry”/);
+    const ids = [...asked.matchAll(/ id="([^"]+)"/g)].map(m => m[1]); expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("changes sets and weights for Hevy only, shows the result first, then sends it", async () => {
     const hevy = hevyAccount([tuesday(), friday]), b = await matched(), { form } = await preview(b), { do: _, ...seen } = form;
     const open = (await b.post("/sessions", ORIGIN, { ...seen, change: "0" })).text;
