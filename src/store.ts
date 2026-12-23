@@ -91,6 +91,17 @@ export async function readMatches(env: Env, userId: string): Promise<Matches> {
   return new Map(results.map(row => [matchKey(row.kind, row.name_key), { key: row.name_key, kind: row.kind, templateId: row.template_id, title: row.title }]));
 }
 
+export async function readEdits(env: Env, userId: string): Promise<Map<string, { sourceHash: string; text: string }>> {
+  const { results } = await env.DB.prepare("SELECT event_id, source_hash, text FROM edits WHERE user_id = ?").bind(userId).all<{ event_id: string; source_hash: string; text: string }>();
+  return new Map(results.map(row => [row.event_id, { sourceHash: row.source_hash, text: row.text }]));
+}
+
+/** Keeps the person's own version of a session, or drops it when it says the same as the calendar again. */
+export async function saveEdit(env: Env, userId: string, { id, date }: { id: string; date: string }, source: string, text: string): Promise<void> {
+  if (text === source) await env.DB.prepare("DELETE FROM edits WHERE user_id = ? AND event_id = ?").bind(userId, id).run();
+  else await env.DB.prepare("INSERT OR REPLACE INTO edits (user_id, event_id, event_date, source_hash, text) VALUES (?, ?, ?, ?, ?)").bind(userId, id, date, await sha256(source), text).run();
+}
+
 export async function saveMatches(env: Env, userId: string, matches: Match[]): Promise<void> {
   if (!matches.length) return;
   const statement = env.DB.prepare("INSERT OR REPLACE INTO matches (user_id, name_key, kind, template_id, title, updated_at) VALUES (?, ?, ?, ?, ?, ?)");
@@ -114,7 +125,7 @@ export async function cleanUp(env: Env): Promise<{ sessions: number; users: numb
   const [sessions, users] = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     env.DB.prepare("DELETE FROM users WHERE last_seen_at < ? RETURNING id").bind(now - INACTIVE_DAYS * DAY),
-    env.DB.prepare("DELETE FROM done WHERE event_date < ?").bind(new Date(now - 30 * DAY).toISOString().slice(0, 10)),
+    ...["done", "edits"].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE event_date < ?`).bind(new Date(now - 30 * DAY).toISOString().slice(0, 10))),
   ]);
   return { sessions: sessions.meta.changes, users: users.results.length };
 }

@@ -1,6 +1,6 @@
 import { EXAMPLE, INSTRUCTIONS, LINES } from "../src/guide";
 import { describe, expect, it } from "vitest";
-import { readPlan, type PlannedSet } from "../src/plan";
+import { changeLines, readPlan, type PlannedSet } from "../src/plan";
 import { type Match } from "../src/match";
 import { toRoutine } from "../src/routine";
 
@@ -62,7 +62,7 @@ describe("lines it won't guess", () => {
   ])("%s", (line, reason) => {
     const plan = readPlan(`- ${line}`);
     expect(plan.exercises).toEqual([]);
-    expect(plan.problems).toEqual([{ line, reason: expect.stringContaining(reason) }]);
+    expect(plan.problems).toMatchObject([{ line, reason: expect.stringContaining(reason) }]);
     expect(plan.notes).toEqual([line]);
   });
 });
@@ -86,7 +86,7 @@ describe("reading a session", () => {
   it("points out an exercise with a forgotten bullet, but not a sentence about sets", () => {
     const plan = readPlan("- Squat 60 kg 3×5\nRow 40 kg 3×8\nNext week, 115 kg 3×3.\nLast time I managed 3×5 which felt fine");
     expect(plan.exercises.map(e => e.name)).toEqual(["Squat"]);
-    expect(plan.problems).toEqual([{ line: "Row 40 kg 3×8", reason: expect.stringContaining("no bullet") }]);
+    expect(plan.problems).toMatchObject([{ line: "Row 40 kg 3×8", reason: expect.stringContaining("no bullet") }]);
     expect(plan.notes).toHaveLength(3);
   });
   it("reads • bullets, numbered lists, plain lines and Windows line endings", () => {
@@ -141,5 +141,21 @@ describe("instructions for an AI assistant", () => {
     expect(all.exercises.find(e => e.name === "Deadlift")!.sets.map(s => s.weightKg)).toEqual([100, 110, 110]);
     expect(all.exercises.find(e => e.name === "Overhead press")!.restSeconds).toBe(120);
     for (const line of lines) expect(INSTRUCTIONS).toContain(line.slice(2));
+  });
+});
+
+describe("changing lines in place", () => {
+  it("changes, removes and adds lines, and leaves the rest as written", () => {
+    const text = "Deload week.\r\n\r\n• **Deadlift** 100 kg 2×3, easy\n• Front squat 60 kg 2×5\n\nNo extras.";
+    const [deadlift, squat] = readPlan(text).exercises;
+    expect(deadlift.line).toBe("Deadlift 100 kg 2×3, easy");
+    expect(changeLines(text, [{ at: deadlift.at, line: "Deadlift 90 kg 2×3" }, { at: squat.at, line: " " }, { at: null, line: "- Plank 3×45s" }]))
+      .toBe("Deload week.\n\n• Deadlift 90 kg 2×3\n\nNo extras.\n- Plank 3×45s");
+  });
+  it("keeps to the way the session is written, and gives a forgotten bullet back", () => {
+    expect(changeLines("Squat 60 kg 3×5\nRow 40 kg 3×8", [{ at: null, line: "Plank 3×45s" }])).toBe("Squat 60 kg 3×5\nRow 40 kg 3×8\nPlank 3×45s");
+    const text = "- Squat 60 kg 3×5\nRow 40 kg 3×8", [problem] = readPlan(text).problems;
+    expect(readPlan(changeLines(text, [{ at: problem.at, line: problem.line + ", slow" }])).exercises.map(e => e.name)).toEqual(["Squat", "Row"]);
+    expect(changeLines("", [{ at: null, line: "Squat 60 kg 3×5" }])).toBe("- Squat 60 kg 3×5");
   });
 });
