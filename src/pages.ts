@@ -78,6 +78,7 @@ function welcome(env: Env): string {
 <p class="lead">For endurance athletes who lift. Plan your rides, runs and gym sessions together in intervals.icu, a free training calendar. Your next gym session is then waiting in Hevy as a routine.</p>
 ${isReady(env, "hevy") ? `<p class="row"><a class="button" href="/auth/hevy">Sign in with Hevy</a><a class="button quiet" href="/demo">See a demo</a></p>` : `<p><strong>Sign-in opens soon.</strong> <a href="/demo">See a demo</a></p>`}
 <p class="steps">You'll sign in with your Hevy account, then connect intervals.icu. There's no new account or password to set up. The demo needs no account at all.</p>
+<p class="steps">Signing in sets a cookie that lasts 30 days. <a href="/privacy">See how your data is used</a>.</p>
 ${example()}
 <section class="split">
 <h2>Why it exists</h2>
@@ -136,7 +137,7 @@ function account(env: Env, user: User, matches: Matches = new Map()): string {
   const intervals = connected
     ? `<p><strong>Connected.</strong> The app can read your planned sessions but never change your calendar.</p>${button("/disconnect/intervals", "Disconnect", "quiet")}`
     : open
-      ? `<p>Connect it so the app can read your planned gym sessions. It can't change your calendar.</p><p><a class="button" href="/auth/intervals">Connect intervals.icu</a></p>`
+      ? `<p>Connect it so the app can read your planned gym sessions. It can't change your calendar.</p><p>What you write in a session is copied to Hevy, so leave out any health details you don't want there. <a href="/privacy">See how your data is used</a>.</p><p><a class="button" href="/auth/intervals">Connect intervals.icu</a></p>`
       : `<p><strong>Not open yet.</strong> Waiting for intervals.icu to approve this app. You'll be able to connect it here.</p>`;
   return `<h1>${connected ? "Settings" : open ? "Now connect intervals.icu" : "You're signed in"}</h1>
 ${connected ? "" : `${open ? `<section class="split"><h2>intervals.icu</h2><div>${intervals}</div></section>` : ""}
@@ -474,14 +475,14 @@ ${stored.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).
 <p>This comes from you, and from Hevy and intervals.icu once you connect them. Your time zone is Cloudflare's estimate from your internet connection.</p>
 <p>Access keys are encrypted and never reach your browser. All traffic uses HTTPS.</p>`)}
 ${section("Read, but not stored", points([
-    "Your intervals.icu calendar for the next two weeks. The app uses the name, date, duration and description of gym sessions, and ignores the rest.",
+    "Your intervals.icu calendar for the next two weeks. The app uses the name, date, duration and description of gym sessions, and ignores the rest. If a session mentions an injury or your health, that's copied to Hevy with the rest of the text.",
     "Your last 10 workouts and your exercise list in Hevy, to match names and to see which sessions you've done.",
     "Anything you type into the demo or the example session.",
     "The country you're visiting from, to choose kg or lb.",
     "Your internet (IP) address. Cloudflare counts requests from it for a minute, to slow down anyone sending far too many.",
     "Your name, and your Hevy username and picture, which arrive when you connect. The app doesn't use them.",
   ]))}
-${section("Never collected", "<p>Your passwords, payment details, completed rides, and health or wellness data.</p>")}
+${section("Never collected", "<p>Your passwords, payment details and completed rides, or wellness data such as weight, sleep and heart rate.</p>")}
 ${section("If you send feedback", "<p>Your email address and what you write are used to reply and to fix what's wrong. They're kept in a Google inbox, not in the app, and deleted when they're no longer needed or when you ask.</p>")}
 ${section("When you leave", points([
     "<b>In Settings here</b>, disconnecting intervals.icu deletes its ID and access key straight away. Deleting your account deletes everything stored about you. Routines already in Hevy stay there.",
@@ -490,13 +491,19 @@ ${section("When you leave", points([
     "Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.",
   ]))}
 ${section("Who else is involved", points([
-    "<b>Cloudflare</b> hosts the app and its database. It may process data outside the UK.",
-    "<b>Google</b> hosts the feedback inbox.",
+    "<b>Cloudflare</b> hosts the app and its database, and may process data outside the UK. Its <a href=\"https://www.cloudflare.com/cloudflare-customer-dpa/\">data processing terms</a> protect data sent abroad with the UK's own transfer terms and the UK-US data bridge.",
+    "<b>Google</b> hosts the feedback inbox, and may also keep emails outside the UK.",
     "<b>Hevy</b> and <b>intervals.icu</b>, which you connect yourself, have their own privacy policies.",
     "No one else receives your data.",
   ]))}
 ${section("Cookies", "<p>One keeps you signed in for up to 30 days. Another protects each sign-in and lasts up to 10 minutes. There are no tracking cookies.</p>")}
-${section("Your rights", `<p>You can ask to see, correct or delete your data, object to its use, or take a copy. To make a request, ${contact}. You can also complain to the Information Commissioner's Office at <a href="https://ico.org.uk">ico.org.uk</a>.</p>
-<p>The app uses your data because it needs it to provide the service you asked for (UK GDPR Article 6(1)(b)). For feedback, and for slowing down floods of requests, the basis is a legitimate interest in keeping the app working (Article 6(1)(f)).</p>`)}
+${section("Legal basis", `${points([
+    "<b>Once you've signed in,</b> it uses your data because that's needed to provide the service you've asked for (UK GDPR Article 6(1)(b), contract).",
+    "<b>For the demo, for feedback and to slow down floods of requests,</b> it relies on legitimate interests: letting people try the app, replying to them and keeping it working (Article 6(1)(f)).",
+  ])}<p>You don't have to share any of this, but the app can't fill your routine without it.</p>`)}
+${section("Your rights", `<p>You can ask to see, correct or delete your data, to limit how it's used, or to have a copy to take elsewhere. To make a request, ${contact}.</p>
+<p><b>You have the right to object</b> to anything done for legitimate interests, at any time and in the same way.</p>`)}
+${section("Complaints", `<p>If you're unhappy with how your data has been handled, ${contact}. You'll hear within 30 days that it's been received, and get an answer as soon as possible after that.</p>
+<p>You can also complain to the Information Commissioner's Office, at <a href="https://ico.org.uk">ico.org.uk</a> or on 0303 123 1113.</p>`)}
 ${section("Age and changes", "<p>The app isn't meant for anyone under 16. If this notice changes, so does the date at the top.</p>")}`);
 }
