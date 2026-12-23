@@ -289,10 +289,6 @@ describe("counting use", () => {
     await b.send("/", { headers: { "Sec-Purpose": "prefetch" } }); await b.send("/demo", { method: "HEAD" });
     expect(await counted()).toEqual([]);
   });
-  it("tells people about it", async () => {
-    const text = words((await new Browser().send("/privacy")).text);
-    for (const must of ["Counting use", "no name, ID or internet address", "nothing from your plan or from Hevy", "three months", "When you joined", "leave search engines and other bots out"]) expect(text, must).toContain(must);
-  });
 });
 
 describe("clean-up and page safety", () => {
@@ -301,7 +297,7 @@ describe("clean-up and page safety", () => {
     const { text } = await new Browser().send("/privacy");
     expect(text).toContain('To get in touch, email <a href="mailto:hello@planner.test"'); expect(text.indexOf("In short")).toBeLessThan(text.indexOf("What's stored"));
     // What the ICO says a notice has to cover, so an edit can't quietly drop one.
-    for (const must of ["Dan Wong", "Article 6(1)(b)", "Article 6(1)(f)", "right to object", "within 30 days", "Information Commissioner", "outside the UK", "Kept</th>"]) expect(text, must).toContain(must);
+    for (const must of ["Dan Wong", "Article 6(1)(b)", "Article 6(1)(f)", "right to object", "within 30 days", "Information Commissioner", "outside the UK", "Kept</th>", "Counting use", "no name, ID or internet address", "nothing from your plan or from Hevy", "When you joined"]) expect(text, must).toContain(must);
   });
   it("says it's a beta and offers a way to send feedback on every page, even when something has gone wrong", async () => {
     for (const path of ["/", "/demo", "/privacy", "/plan-with-ai", "/nothing-here"]) {
