@@ -55,6 +55,7 @@ How to write the description:
 - Give the total weight on the bar. For dumbbells, give the weight of one.
 - Use the same exercise names every time, as I match each name to Hevy once.
 - Anything that isn't an exercise goes on its own line with no dash. It becomes a note.
+- Everything in the description is copied to Hevy, so leave out health details unless I want them there.
 
 Example description:
 

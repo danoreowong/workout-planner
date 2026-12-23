@@ -8,6 +8,8 @@ An independent companion app, not made or endorsed by Hevy or intervals.icu. Bei
 
 ## Status
 
+In beta. [Try the demo](https://workout-planner.danoreowong.workers.dev/demo), or [sign in with Hevy](https://workout-planner.danoreowong.workers.dev). To send feedback, use the link at the bottom of any page or [open an issue](https://github.com/danoreowong/workout-planner/issues).
+
 - [x] Home page and privacy notice
 - [x] Sign in with Hevy, connect and disconnect intervals.icu, delete your account
 - [x] Turn a written session into exercises and sets

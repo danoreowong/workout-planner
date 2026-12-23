@@ -8,6 +8,7 @@ header,main,footer{max-width:66rem;margin-inline:auto;padding-inline:var(--gutte
 header{padding-top:1.25rem;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem}
 .brand{display:inline-flex;align-items:center;gap:.65rem;color:inherit;text-decoration:none;font-weight:600}
 .brand img{display:block}
+.brand span{font-weight:400;color:var(--soft)}
 main{padding-block:3rem 4rem}
 h1{font-size:clamp(2rem,5.2vw,3.25rem);line-height:1.08;letter-spacing:-.015em;font-weight:600;margin:0 0 1.25rem;max-width:22ch;text-wrap:balance}
 h2{font-size:1.125rem;line-height:1.5;font-weight:600;margin:0}
@@ -123,15 +124,16 @@ button.link{background:none;border:0;padding:.25rem 0;min-height:2.75rem;color:i
 .saved button{padding:.25rem .7rem}
 summary{cursor:pointer;padding:.65rem 0;-webkit-tap-highlight-color:transparent}
 details{margin-top:.75rem}
-article h2{margin:2.25rem 0 .4rem}
 table{border-collapse:collapse;width:100%;margin-bottom:1.5rem;font-size:1.0625rem;line-height:1.4}
 th,td{text-align:left;vertical-align:top;padding:.65rem 1rem .65rem 0;border-bottom:1px solid var(--line)}
-th{font-weight:600}
+th{font-weight:600;padding-top:0}
+th:first-child{width:42%}
+td:last-child::first-letter{text-transform:uppercase}
 footer{padding-bottom:2.5rem;color:var(--soft);font-size:1rem}
 header>a:last-child:not(.brand){padding:.65rem 0}
 footer a{display:inline-block;padding:.4rem 0;margin-right:1.25rem;white-space:nowrap}
 footer p{margin-bottom:.4rem}
-@media (max-width:47.99rem){thead{position:absolute;clip-path:inset(50%)}tr,td{display:block}tr{padding:.75rem 0;border-bottom:1px solid var(--line)}td{border:0;padding:0}td:first-child{font-weight:600}td:nth-child(2){color:var(--soft)}td:nth-child(2)::before{content:"From "}}
+@media (max-width:47.99rem){thead{position:absolute;clip-path:inset(50%)}tr,td{display:block}tr{padding:.75rem 0;border-bottom:1px solid var(--line)}td{border:0;padding:0}td:first-child{font-weight:600}td:last-child{color:var(--soft)}td:last-child::before{content:"Kept "}tr:first-child{padding-top:0}}
 @media (max-width:47.99rem){.stick button{flex:1}}
 @media (min-width:48rem){
 main{padding-block:4.5rem 5rem}
