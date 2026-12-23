@@ -456,6 +456,7 @@ export function privacyPage(env: Env): Response {
     ["The ID and date of each planned session you've done", "To move on to the next one", "for 30 days after the session"],
     ["Whether auto-sync is on, when it last ran, if it's waiting for you, and your time zone", "To sync the way you chose, when your day starts", "until you delete your account"],
     ["A record that you're signed in", "So you don't have to sign in each time", "for up to 30 days, or until you sign out"],
+    ["When you joined and when you last used the app", "To delete accounts no one uses", "until you delete your account"],
   ];
   const section = (title: string, content: string) => `<section class="split"><h2>${title}</h2><div>${content}</div></section>`;
   const points = (items: string[]) => `<ul>${items.map(item => `<li>${item}</li>`).join("")}</ul>`;
@@ -463,7 +464,7 @@ export function privacyPage(env: Env): Response {
 <p>Workout Planner is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
 <p class="soft">Last updated 23 December 2026</p>
 ${section("In short", points([
-    "The app uses your data to put your next planned gym session in Hevy, and for nothing else.",
+    "The app uses your data to put your next planned gym session in Hevy. It also counts how often each part of the app is used, without saying who by.",
     "It can't change your calendar. In Hevy it only changes the routine it made or you gave it, and only when you send a session or have auto-sync on.",
     "Your workout history is read, never stored.",
     "Nothing the app holds is sold, used for advertising or profiling, used to train AI, or sent to an AI service.",
@@ -479,9 +480,11 @@ ${section("Read, but not stored", points([
     "Your last 10 workouts and your exercise list in Hevy, to match names and to see which sessions you've done.",
     "Anything you type into the demo or the example session.",
     "The country you're visiting from, to choose kg or lb.",
+    "The kind of browser you're using, to leave search engines and other bots out of the counts.",
     "Your internet (IP) address. Cloudflare counts requests from it for a minute, to slow down anyone sending far too many.",
     "Your name, and your Hevy username and picture, which arrive when you connect. The app doesn't use them.",
   ]))}
+${section("Counting use", "<p>The app counts things like visits to the home page, sessions sent and sends that failed, to see what's working. Each count holds only what happened and when. It has no name, ID or internet address, and nothing from your plan or from Hevy, so it stays if you delete your account. There's no tracking script or cookie. Cloudflare keeps the counts for three months.</p>")}
 ${section("Never collected", "<p>Your passwords, payment details and completed rides, or wellness data such as weight, sleep and heart rate.</p>")}
 ${section("If you send feedback", "<p>Your email address and what you write are used to reply and to fix what's wrong. They're kept in a Google inbox, not in the app, and deleted when they're no longer needed or when you ask.</p>")}
 ${section("When you leave", points([
@@ -499,7 +502,7 @@ ${section("Who else is involved", points([
 ${section("Cookies", "<p>One keeps you signed in for up to 30 days. Another protects each sign-in and lasts up to 10 minutes. There are no tracking cookies.</p>")}
 ${section("Legal basis", `${points([
     "<b>Once you've signed in,</b> it uses your data because that's needed to provide the service you've asked for (UK GDPR Article 6(1)(b), contract).",
-    "<b>For the demo, for feedback and to slow down floods of requests,</b> it relies on legitimate interests: letting people try the app, replying to them and keeping it working (Article 6(1)(f)).",
+    "<b>For the demo, for feedback, to count use and to slow down floods of requests,</b> it relies on legitimate interests: letting people try the app, replying to them, seeing what's working and keeping it running (Article 6(1)(f)).",
   ])}<p>You don't have to share any of this, but the app can't fill your routine without it.</p>`)}
 ${section("Your rights", `<p>You can ask to see, correct or delete your data, to limit how it's used, or to have a copy to take elsewhere. To make a request, ${contact}.</p>
 <p><b>You have the right to object</b> to anything done for legitimate interests, at any time and in the same way.</p>`)}

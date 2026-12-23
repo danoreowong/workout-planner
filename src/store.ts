@@ -9,19 +9,19 @@ const INACTIVE_DAYS = 365, ENDED_DAYS = 30;
 export type User = { id: string; connected: Provider[] };
 const context = (userId: string, provider: Provider, field: "access" | "refresh") => `${userId}:${provider}:${field}`;
 
-export async function signIn(env: Env, grant: Grant): Promise<string> {
+export async function signIn(env: Env, grant: Grant): Promise<{ session: string; isNew: boolean }> {
   const now = Date.now();
   const user = await env.DB.prepare(
     `INSERT INTO users (id, hevy_user_id, created_at, last_seen_at) VALUES (?1, ?2, ?3, ?3)
-     ON CONFLICT (hevy_user_id) DO UPDATE SET last_seen_at = ?3 RETURNING id`,
-  ).bind(crypto.randomUUID(), grant.externalId, now).first<{ id: string }>();
+     ON CONFLICT (hevy_user_id) DO UPDATE SET last_seen_at = ?3 RETURNING id, created_at`,
+  ).bind(crypto.randomUUID(), grant.externalId, now).first<{ id: string; created_at: number }>();
   if (!user) throw new Error("user was not saved");
   const session = randomToken();
   await env.DB.batch([
     await connectionStatement(env, user.id, "hevy", grant),
     env.DB.prepare("INSERT INTO sessions (id_hash, user_id, expires_at) VALUES (?, ?, ?)").bind(await sha256(session), user.id, now + SESSION_DAYS * DAY),
   ]);
-  return session;
+  return { session, isNew: user.created_at === now };
 }
 
 export async function saveConnection(env: Env, userId: string, provider: Provider, grant: Grant): Promise<void> {

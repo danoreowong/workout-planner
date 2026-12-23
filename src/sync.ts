@@ -1,4 +1,5 @@
 import { readAccount, type Account } from "./account";
+import { count } from "./count";
 import { AccessEnded, ProviderError } from "./providers";
 import { sessionTitle } from "./routine";
 import { markOutOfDate, readRoutine, sendRoutine, type HevyCopy, type Slot } from "./send";
@@ -75,14 +76,15 @@ export async function syncIfDue(env: Env, userId: string, asked = false, known?:
   const finish = (held: Held | null) => env.DB.prepare(
     "UPDATE sync SET busy_until = NULL, due_at = CASE WHEN due_at = ?1 THEN NULL ELSE due_at END, attempts = 0, synced_at = ?2, synced_day = ?3, held = ?4 WHERE user_id = ?5",
   ).bind(claim.due_at, Date.now(), today, held, userId).run();
-  if (claim.attempts > MAX_ATTEMPTS) { await finish("failed"); return; }
+  const giveUp = () => { count(env, "auto_failed"); return finish("failed"); };
+  if (claim.attempts > MAX_ATTEMPTS) { await giveUp(); return; }
   try {
     const result = await syncOnce(env, userId, today, asked, known);
     if (typeof result === "number") await env.DB.prepare("UPDATE sync SET busy_until = NULL, attempts = 0, due_at = max(due_at, ?) WHERE user_id = ?").bind(result, userId).run();
     else await finish(result);
   } catch (error) {
     if (error instanceof AccessEnded) { await finish("access"); return; }
-    if (claim.attempts >= MAX_ATTEMPTS) await finish("failed");
+    if (claim.attempts >= MAX_ATTEMPTS) await giveUp();
     else await env.DB.prepare("UPDATE sync SET busy_until = NULL, due_at = max(due_at, ?) WHERE user_id = ?").bind(Date.now() + 5 * 60_000 * 2 ** (claim.attempts - 1), userId).run();
     console.error(JSON.stringify({ event: "sync_failed", attempt: claim.attempts, error: error instanceof Error ? error.message : "unknown" }));
   }
@@ -116,6 +118,7 @@ async function syncOnce(env: Env, userId: string, today: string, asked: boolean,
   if (edited && slot.eventId === next.id) return "edited";
   const outcome = await sendRoutine(env, userId, token, next, routine, { existing: current });
   if (outcome !== "sent") throw new ProviderError(`send is ${outcome}`);
+  count(env, "auto_sent");
   // Someone who trains but never opens the site is still active, so their account isn't cleaned up.
   await env.DB.prepare("UPDATE users SET last_seen_at = ? WHERE id = ?").bind(Date.now(), userId).run();
   return null;

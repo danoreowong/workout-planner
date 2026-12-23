@@ -16,9 +16,20 @@ const hevyTokens = (user = "hevy-user-1") => Response.json({ access_token: "hevy
 const icuTokens = (scope = "CALENDAR:READ") => Response.json({ access_token: "icu-access", token_type: "Bearer", scope, athlete: { id: "2049151", name: "Jane" } });
 const standard = (call: Call) => call.url === "https://hevy.com/api/token" ? hevyTokens() : call.url === "https://intervals.icu/api/oauth/token" ? icuTokens() : new Response(null, { status: 200 });
 
+/** Runs the built app with a stand-in for Analytics Engine, which can't be read back locally. It keeps exactly what it's given. */
+const WITH_COUNTS = `import app from "./index.js";
+const seen = [], COUNTS = { writeDataPoint: point => { seen.push(point); } };
+export default {
+  fetch: (request, env, ctx) => new URL(request.url).hostname === "counts.test" ? Response.json(seen) : app.fetch(request, { ...env, COUNTS }, ctx),
+  scheduled: (event, env, ctx) => app.scheduled(event, { ...env, COUNTS }, ctx),
+};`;
+const BUILT = readFileSync("dist/index.js", "utf8");
+const points = async (): Promise<any[]> => (await mf.dispatchFetch("https://counts.test/")).json() as any;
+const counted = async () => (await points()).map(point => point.blobs[0]);
+
 async function start(bindings: Record<string, string> = configured, limit = 10_000) {
   mf = new Miniflare(convertV4MiniflareOptions({
-    modules: true, scriptPath: "dist/index.js", compatibilityDate: "2026-12-08",
+    modulesRoot: "dist", modules: [{ type: "ESModule", path: "dist/start.js", contents: WITH_COUNTS }, { type: "ESModule", path: "dist/index.js", contents: BUILT }], compatibilityDate: "2026-12-08",
     bindings: { APP_ORIGIN: ORIGIN, ...bindings }, d1Databases: ["DB"], ratelimits: { LIMITER: { namespace_id: "1", simple: { limit, period: 60 } } },
     outboundService: async (request: any) => {
       const call = { method: request.method, url: request.url, body: await request.text(), auth: request.headers.get("Authorization") };
@@ -36,8 +47,8 @@ afterEach(() => mf.dispose());
 class Browser {
   cookies = new Map<string, string>();
   constructor(readonly cf = { country: "GB", timezone: "Europe/London" }) {}
-  async send(path: string, init: { method?: string; origin?: string; form?: Record<string, string | string[]> } = {}) {
-    const headers: Record<string, string> = { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") };
+  async send(path: string, init: { method?: string; origin?: string; form?: Record<string, string | string[]>; headers?: Record<string, string> } = {}) {
+    const headers: Record<string, string> = { "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) Safari/604.1", ...init.headers, Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") };
     if (init.origin) headers.Origin = init.origin;
     const body = init.form && new URLSearchParams(Object.entries(init.form).flatMap(([name, value]) => [value].flat().map(v => [name, v]))).toString();
     if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
@@ -260,6 +271,27 @@ describe("planning with an AI assistant", () => {
     expect(page.status).toBe(200); expect(page.text).toContain("Squat 100 kg 3×5, wu 40×10, 70×5"); expect(page.text.split("<script")).toHaveLength(2);
     expect((await new Browser().send("/")).text).toContain('href="/plan-with-ai"');
     expect(calls).toEqual([]);
+  });
+});
+
+describe("counting use", () => {
+  it("counts visits, sign-ins and leaving, with nothing that says who", async () => {
+    const b = new Browser();
+    await b.send("/"); await b.send("/demo"); await b.post("/demo", ORIGIN, { done: "1" });
+    await b.connect("hevy"); await b.connect("intervals"); await b.post("/sign-out"); await b.connect("hevy"); await b.post("/account/delete");
+    await b.send("/"); await b.send("/?notice=deleted");
+    expect(await counted()).toEqual(["home", "demo", "demo_sent", "hevy_start", "joined", "calendar_done", "hevy_start", "returned", "left", "home"]);
+    for (const point of await points()) expect(point).toEqual({ indexes: point.blobs, blobs: [expect.stringMatching(/^[a-z_]+$/)] });
+  });
+  it("leaves out bots, link previews and pages loaded just in case", async () => {
+    const b = new Browser();
+    for (const agent of ["Googlebot/2.1", "curl/8.7", "Slackbot-LinkExpanding 1.0", "WhatsApp/2.23 (preview)", ""]) await b.send("/", { headers: { "User-Agent": agent } });
+    await b.send("/", { headers: { "Sec-Purpose": "prefetch" } }); await b.send("/demo", { method: "HEAD" });
+    expect(await counted()).toEqual([]);
+  });
+  it("tells people about it", async () => {
+    const text = words((await new Browser().send("/privacy")).text);
+    for (const must of ["Counting use", "no name, ID or internet address", "nothing from your plan or from Hevy", "three months", "When you joined", "leave search engines and other bots out"]) expect(text, must).toContain(must);
   });
 });
 
@@ -642,6 +674,7 @@ describe("auto-sync", () => {
     await b.post("/auto-sync", ORIGIN, { on: "0" }); hevy.writes = [];
     hevy.events = [tuesday(), friday]; await fromIntervals(); await tick(); await b.post("/sync");
     expect(hevy.writes).toEqual([]);
+    expect((await counted()).filter(what => /sent|auto/.test(what))).toEqual(["sent", "auto_on", "auto_sent", "auto_off"]);
   });
   it("isn't offered until the webhook secret is set", async () => {
     await mf.dispose(); const { INTERVALS_WEBHOOK_SECRET: _, ...rest } = configured; await start(rest);
