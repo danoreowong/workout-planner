@@ -8,8 +8,9 @@ export type PlannedSet = {
   repRange: { start: number; end: number } | null;
   seconds: number | null;
 };
-export type PlannedExercise = { name: string; notes: string; sets: PlannedSet[]; restSeconds: number | null; superset: string | null; unit: "kg" | "lb" };
-export type Problem = { line: string; reason: string };
+/** `at` is which line of the text it came from, and `line` that line without its bullet, so it can be changed in place. */
+export type PlannedExercise = { at: number; line: string; name: string; notes: string; sets: PlannedSet[]; restSeconds: number | null; superset: string | null; unit: "kg" | "lb" };
+export type Problem = { at: number | null; line: string; reason: string };
 export type Plan = { exercises: PlannedExercise[]; notes: string[]; problems: Problem[] };
 
 const MAX_LINES = 100, MAX_LINE = 400, MAX_SETS = 12, MAX_TOTAL_SETS = 30, MAX_REPS = 100, MAX_KG = 600, MAX_SECONDS = 3600;
@@ -33,6 +34,10 @@ const BULLET = /^\s*(?:[-•*‣◦·–]\s+|•|\d{1,2}[.)]\s+)/;
 class Unclear extends Error {}
 
 const number = (text: string) => Number(text.replace(",", "."));
+const SETS_OF = new RegExp(String.raw`\b(\d+)\s*sets?\s*(?:of|x|×|,)?\s*(?=\d)`, "gi");
+const LOOSE_SETS = new RegExp(String.raw`\d${X}\d`, "i");
+const NEXT_SETS = new RegExp(`^\\s*(?:for\\s*)?(?:${SETS.source})`, "i");
+const WARMUP_ITEMS = new RegExp(WARMUP_ITEM, "gi");
 const isLb = (unit: string) => /^(lb|pound)/i.test(unit);
 function toKg(text: string, lb: boolean): number {
   const kg = lb ? number(text) * 0.45359237 : number(text);
@@ -42,33 +47,50 @@ function toKg(text: string, lb: boolean): number {
 const toSeconds = (value: string, unit: string) => Number(value) * (/^m/i.test(unit) ? 60 : 1);
 const tidy = (text: string) => text.replace(/\s+/g, " ").replace(/\s+([,.;:)])/g, "$1").replace(/^[\s,;:.–—-]+|[\s,;:–—-]+$/g, "");
 
+const split = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[\u00a0\u202f]/g, " ").split("\n").map(line => line.trim());
+const bare = (line: string) => line.replace(BULLET, "").replaceAll("**", "").trim();
+// Once a session uses bullets for its exercises, a sentence that mentions sets ("115 kg 3×3 is due next week") is a note.
+const usesBullets = (lines: string[]) => lines.some(line => BULLET.test(line) && SETS.test(line));
+
+/** Puts new words on the given lines, or at the end for no line, and removes a line that's now empty. Everything else stays as it was written. */
+export function changeLines(text: string, changes: { at: number | null; line: string }[]): string {
+  const lines = split(text), bullet = usesBullets(lines) || !lines.some(Boolean) ? "- " : "", added: string[] = [], removed = new Set<number>();
+  for (const { at, line } of changes) {
+    const words = bare(line.trim());
+    if (at === null) { if (words) added.push(bullet + words); }
+    else if (!words) removed.add(at);
+    else lines[at] = (BULLET.exec(lines[at])?.[0] || bullet) + words;
+  }
+  return [...lines.filter((_, at) => !removed.has(at)), ...added].join("\n").trim();
+}
+
 export function readPlan(description: string): Plan {
   const plan: Plan = { exercises: [], notes: [], problems: [] };
-  const lines = description.replace(/\r\n?/g, "\n").replace(/[\u00a0\u202f]/g, " ").split("\n").map(line => line.trim()).filter(Boolean);
-  // Once a session uses bullets for its exercises, a sentence that mentions sets ("115 kg 3×3 is due next week") is a note.
-  const bulleted = lines.some(line => BULLET.test(line) && SETS.test(line));
-  for (const [i, line] of lines.entries()) {
-    if (i >= MAX_LINES) { plan.problems.push({ line: line.slice(0, MAX_LINE), reason: `Only the first ${MAX_LINES} lines are read.` }); break; }
-    const isBullet = BULLET.test(line), text = line.replace(BULLET, "").replaceAll("**", "").trim();
+  const lines = split(description), bulleted = usesBullets(lines);
+  let read = 0;
+  for (const [at, line] of lines.entries()) {
+    if (!line) continue;
+    if (++read > MAX_LINES) { plan.problems.push({ at: null, line: line.slice(0, MAX_LINE), reason: `Only the first ${MAX_LINES} lines are read.` }); break; }
+    const isBullet = BULLET.test(line), text = bare(line);
     if (line.length > MAX_LINE) {
       plan.notes.push(text);
-      if (isBullet) plan.problems.push({ line: text, reason: "This is too long to read as an exercise." });
+      if (isBullet) plan.problems.push({ at: null, line: text, reason: "This is too long to read as an exercise." });
       continue;
     }
     if (bulleted && !isBullet) {
       plan.notes.push(text);
-      if (looksLikeExercise(text)) plan.problems.push({ line: text, reason: "This looks like an exercise but has no bullet, so it was kept as a note. Start it with a dash to include it." });
+      if (looksLikeExercise(text)) plan.problems.push({ at, line: text, reason: "This looks like an exercise but has no bullet, so it was kept as a note. Start it with a dash to include it." });
       continue;
     }
     try {
       const exercise = readExercise(text);
-      if (exercise) { plan.exercises.push(exercise); continue; }
+      if (exercise) { plan.exercises.push({ at, line: text, ...exercise }); continue; }
       if (isBullet && /\d/.test(text)) throw new Unclear("There are no sets and reps here, such as 3×8.");
       plan.notes.push(text);
     } catch (error) {
       if (!(error instanceof Unclear)) throw error;
       plan.notes.push(text);
-      plan.problems.push({ line: text, reason: error.message });
+      plan.problems.push({ at, line: text, reason: error.message });
     }
   }
   // A letter used once isn't a superset.
@@ -90,10 +112,10 @@ function looksLikeExercise(text: string): boolean {
   }
 }
 
-function readExercise(line: string): PlannedExercise | null {
+function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null {
   const prefix = /^([A-Z])\d[.):]?\s+(?=\D)/.exec(line);
   let text = (prefix ? line.slice(prefix[0].length) : line)
-    .replace(new RegExp(String.raw`\b(\d+)\s*sets?\s*(?:of|x|×|,)?\s*(?=\d)`, "gi"), "$1×");
+    .replace(SETS_OF, "$1×");
 
   let restSeconds: number | null = null;
   const rest = REST.exec(text) ?? REST_LAST.exec(text);
@@ -115,7 +137,7 @@ function readExercise(line: string): PlannedExercise | null {
   const first = SETS.exec(text);
   if (!first) {
     if (warmup) throw new Unclear("There are warm-ups here but no working sets, such as 3×8.");
-    if (new RegExp(String.raw`\d${X}\d`, "i").test(text)) throw new Unclear("Write sets × reps with the weight next to it, such as 60 kg 3×5.");
+    if (LOOSE_SETS.test(text)) throw new Unclear("Write sets × reps with the weight next to it, such as 60 kg 3×5.");
     return null;
   }
 
@@ -146,7 +168,7 @@ function readExercise(line: string): PlannedExercise | null {
     if (extra[1] && !cues.includes(extra[1])) cues.push(extra[1]);
     const next = WEIGHT_NEXT.exec(tail);
     // "1×5, 112.5 kg 2×3": that weight belongs to the sets after it, not these.
-    const belongsToNext = next && !/^\s*,?\s*(?:@|at\b)/i.test(next[0]) && new RegExp(`^\\s*(?:for\\s*)?(?:${SETS.source})`, "i").test(tail.slice(next[0].length));
+    const belongsToNext = next && !/^\s*,?\s*(?:@|at\b)/i.test(next[0]) && NEXT_SETS.test(tail.slice(next[0].length));
     if (next && !belongsToNext) {
       if (weighed && !sets.length) throw new Unclear("There are two weights for the same sets.");
       tail = tail.slice(next[0].length);
@@ -216,7 +238,7 @@ function group(match: RegExpExecArray, weightKg: number | null): PlannedSet[] {
 }
 
 function warmups(text: string, lb: boolean): PlannedSet[] {
-  return [...text.matchAll(new RegExp(WARMUP_ITEM, "gi"))].map(([, weight, unit, reps]) => {
+  return [...text.matchAll(WARMUP_ITEMS)].map(([, weight, unit, reps]) => {
     if (Number(reps) < 1 || Number(reps) > MAX_REPS) throw new Unclear("Those warm-up reps look wrong.");
     return { type: "warmup", weightKg: toKg(weight, unit ? isLb(unit) : lb), reps: Number(reps), repRange: null, seconds: null };
   });

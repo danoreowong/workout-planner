@@ -37,7 +37,8 @@ export async function recentWork(token: string): Promise<{ recent: Recent; worko
   return { recent, workouts: logged.map(({ routine_id, start_time }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: Date.parse(String(start_time)) || 0 })) };
 }
 
-export type PlannedSession = Session & { id: string; description: string };
+/** `original` is the calendar's own text when the person changed the session here. */
+export type PlannedSession = Session & { id: string; description: string; original?: string };
 export const DAYS_AHEAD = 14;
 
 /** Planned gym sessions from today to two weeks ahead, soonest first. Athlete 0 is whoever the token belongs to. */
@@ -50,5 +51,5 @@ export async function plannedSessions(token: string, today: string): Promise<Pla
       minutes: typeof event.moving_time === "number" && event.moving_time > 0 ? Math.round(event.moving_time / 60) : null,
       description: typeof event.description === "string" ? event.description : "",
     }))
-    .sort((a, b) => a.date.localeCompare(b.date)).slice(0, 20);
+    .sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0).slice(0, 20);
 }

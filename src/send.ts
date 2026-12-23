@@ -165,7 +165,7 @@ async function findCreated(token: string, pending: string): Promise<HevyCopy | n
   return null;
 }
 
-export type Surprise = { title: string; planned: string; last: string };
+export type Surprise = { exercise: PlannedExercise; title: string; planned: string; last: string };
 /** Numbers far from the person's last workout: the typo no reader can spot, such as 10 kg for 100 kg. */
 export function surprises(exercises: { exercise: PlannedExercise; templateId: string; title: string }[], recent: Recent): Surprise[] {
   return exercises.flatMap(({ exercise, templateId, title }) => {
@@ -173,8 +173,8 @@ export function surprises(exercises: { exercise: PlannedExercise; templateId: st
     if (!last) return [];
     const kg = Math.max(...sets.map(set => set.weightKg ?? 0)), reps = Math.max(...sets.map(set => set.repRange?.end ?? set.reps ?? 0));
     const weight = (value: number) => exercise.unit === "lb" ? `${Math.round(value / 0.45359237)} lb` : `${value} kg`;
-    if (kg && last.kg && (kg > last.kg * 1.3 || kg < last.kg * 0.5)) return [{ title, planned: weight(kg), last: weight(last.kg) }];
-    if (reps > 20 && last.reps && reps > last.reps * 3) return [{ title, planned: `${reps} reps`, last: `${last.reps} reps` }];
+    if (kg && last.kg && (kg > last.kg * 1.3 || kg < last.kg * 0.5)) return [{ exercise, title, planned: weight(kg), last: weight(last.kg) }];
+    if (reps > 20 && last.reps && reps > last.reps * 3) return [{ exercise, title, planned: `${reps} reps`, last: `${last.reps} reps` }];
     return [];
   });
 }

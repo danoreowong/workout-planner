@@ -1,8 +1,8 @@
 import { AccessEnded, ProviderError } from "./providers";
 import { sessionTitle } from "./routine";
 import { markOutOfDate, readRoutine, readSlot, sendRoutine, type Slot } from "./send";
-import { prepare, surprisesIn } from "./session";
-import { plannedSessions, recentWork, type LoggedWorkout } from "./sources";
+import { prepare, surprisesIn, upcoming } from "./session";
+import { recentWork, type LoggedWorkout } from "./sources";
 import { currentToken, readMatches } from "./store";
 
 // Keeps the routine on the next planned session. Webhooks, the new-day check and "Sync now" only mark someone as due;
@@ -36,7 +36,10 @@ export async function syncNow(env: Env, userId: string): Promise<void> {
   for (const id of await markDue(env, "users.id", [userId])) await syncIfDue(env, id);
 }
 
-export const dayIn = (timeZone: string, at = Date.now()) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(at));
+// Intl loads a whole locale just to format a date, which took longer than the rest of a page. Temporal doesn't.
+declare const Temporal: { Instant: { fromEpochMilliseconds(at: number): { toZonedDateTimeISO(zone: string): { toPlainDate(): { toString(): string } } } } } | undefined;
+export const dayIn = (timeZone: string, at = Date.now()) => typeof Temporal === "undefined" ? new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(at))
+  : Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(timeZone).toPlainDate().toString();
 // The day turns at 3am, so a session that runs past midnight isn't swapped out while someone is still lifting.
 const DAY_STARTS = 3 * 3_600_000;
 const BUSY = 90_000, MAX_ATTEMPTS = 8, PER_RUN = 2;
@@ -73,7 +76,7 @@ export async function syncIfDue(env: Env, userId: string): Promise<void> {
 }
 
 async function syncOnce(env: Env, userId: string, today: string): Promise<Held | null> {
-  const [planned, matches, slot] = await Promise.all([currentToken(env, userId, "intervals").then(token => plannedSessions(token, today)), readMatches(env, userId), readSlot(env, userId)]);
+  const [planned, matches, slot] = await Promise.all([upcoming(env, userId, today), readMatches(env, userId), readSlot(env, userId)]);
   // Auto-sync only starts after a first send by hand. If the routine is gone, the person removed it.
   if (!slot?.routineId) return "deleted";
   const token = await currentToken(env, userId, "hevy");

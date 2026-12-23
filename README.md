@@ -14,6 +14,7 @@ An independent companion app, not made or endorsed by Hevy or intervals.icu. Bei
 - [x] Read planned sessions from the calendar
 - [x] Match exercise names to Hevy's
 - [x] Preview, approve and send to an "Up next" routine
+- [x] Check, fix and send a session on one screen, without touching the calendar
 - [x] A demo that needs no account
 - [x] Try it with an example session, without an intervals.icu account
 - [x] Auto-sync: refill when a session is logged, missed or changed
@@ -27,6 +28,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/index.ts` | Routes, cookies, security headers, daily clean-up |
 | `src/providers.ts` | Hevy and intervals.icu OAuth |
 | `src/send.ts` | Writes a session to Hevy, and only to the one routine it may change |
+| `src/editor.ts` | One session on one screen: what's in it, what the person changed, and which exercises to ask about |
 | `src/session.ts` | Reads and matches one planned session, for the pages and for auto-sync |
 | `src/sync.ts` | Auto-sync: who is due, which session is next, and when to wait for the person |
 | `src/webhooks.ts` | Checks messages from Hevy and intervals.icu and marks who is due |
