@@ -3,6 +3,9 @@
   "name": "workout-planner",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-08",
+  // Smaller code starts quicker. The source maps keep error messages readable.
+  "minify": true,
+  "upload_source_maps": true,
   "workers_dev": true,
   "preview_urls": false,
   "vars": {

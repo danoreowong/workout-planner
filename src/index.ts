@@ -1,3 +1,4 @@
+import { readAccount } from "./account";
 import { asset } from "./assets";
 import { demo, DEMO_A } from "./demo";
 import { EXAMPLE } from "./guide";
@@ -10,8 +11,8 @@ import { day, type HevyRoutine } from "./routine";
 import { listRoutines, readRoutine, readSlot, sendRoutine, type Outcome } from "./send";
 import { prepare, upcoming } from "./session";
 import { recentWork, type PlannedSession, type Recent } from "./sources";
-import { accessToken, cleanUp, currentToken, deleteUser, endSession, forgetMatch, readMatches, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
-import { dayIn, noteDone, readSync, runDue, setAuto, syncIfDue, syncNow } from "./sync";
+import { accessToken, cleanUp, deleteUser, endSession, forgetMatch, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
+import { dayIn, noteDone, runDue, setAuto, settle, syncIfDue, syncNow } from "./sync";
 import { webhook } from "./webhooks";
 import { accessEndedPage, homePage, messagePage, privacyPage, sessionsPage, type Notice, type SessionState } from "./pages";
 
@@ -55,7 +56,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (pathname === "/settings" || pathname === "/try" || pathname === "/try/sent") {
       const current = await user();
       if (!current) return pathname === "/try" ? redirect("/demo") : goHome("sign_in_first");
-      if (pathname === "/settings") return settingsPage(env, current, await readMatches(env, current.id), searchParams.get("notice"));
+      if (pathname === "/settings") return settingsPage(env, current, (await readAccount(env, current.id)).matches, searchParams.get("notice"));
       return pathname === "/try" ? tryIt(env, current, todayFor(request), null) : trySentPage(env, current, day(todayFor(request), true));
     }
     if (pathname === "/privacy") return privacyPage(env);
@@ -119,9 +120,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
 /** Every planned session, with one of them open to check, change and send. A submitted form is applied first and the result shown in the same reply. */
 async function sessions(env: Env, user: User, today: string, params: URLSearchParams, form: URLSearchParams | null): Promise<Response> {
-  const token = await currentToken(env, user.id, "hevy"), templates = lazily(token);
-  let [planned, matches, slot, sync, { recent, workouts }] = await Promise.all([upcoming(env, user.id, today), readMatches(env, user.id), readSlot(env, user.id), readSync(env, user.id), recentWork(token)]);
-  const done = await noteDone(env, user.id, slot, workouts);
+  const account = await readAccount(env, user.id), token = await account.token("hevy"), templates = lazily(token);
+  let { matches, slot, sync } = account;
+  const routineNow = () => slot?.routineId ? readRoutine(token, slot.routineId) : null;
+  let [planned, { recent, workouts }, current] = await Promise.all([upcoming(account, today), recentWork(token), routineNow()]);
+  const done = await noteDone(env, user.id, slot, workouts, account.done);
   const undone = planned.filter(({ id }) => !done.has(id)), wanted = form?.get("event") ?? params.get("event");
   const inHevy = undone.find(({ id }) => slot?.routineId && id === slot.eventId);
   let open = undone.find(({ id }) => id === wanted) ?? (form ? undefined : inHevy ?? undone[0]);
@@ -136,16 +139,15 @@ async function sessions(env: Env, user: User, today: string, params: URLSearchPa
     open = applied.session;
     planned = planned.map(session => session.id === open!.id ? open! : session);
     // Auto-sync may have sent the change already.
-    if (applied.saved) [slot, sync] = await Promise.all([readSlot(env, user.id), readSync(env, user.id)]);
+    if (applied.saved && sync.auto) { ({ slot, sync } = await readAccount(env, user.id)); current = await routineNow(); }
     if (applied.saved && slot?.eventId === open.id && editor.hash && slot.sentHash === editor.hash) notice = "in_sync";
   }
   if (open) editor ??= await openEditor(open, matches, recent, templates, null);
-  const current = editor && slot?.routineId ? await readRoutine(token, slot.routineId) : null;
   const state = ({ id }: PlannedSession, hash: string | null): SessionState =>
     done.has(id) ? "done" : current && slot?.eventId === id ? slot.sentHash === hash && hash ? "sent" : "changed" : hash ? "ready" : "waiting";
   const listed = await Promise.all(planned.map(async session => {
-    const prepared = await prepare(session, matches);
-    return { ...prepared, state: state(session, session.id === open?.id ? editor!.hash : prepared.hash) };
+    const prepared = session.id === open?.id ? editor! : await prepare(session, matches);
+    return { ...prepared, state: state(session, prepared.hash) };
   }));
   return sessionsPage({
     sessions: listed, matches, notice, sync: autoReady(env) && (slot?.routineId || sync.auto) ? sync : null,
@@ -198,7 +200,7 @@ async function apply(env: Env, user: User, token: string, session: PlannedSessio
   const outcome = await sendNow(env, user, token, session, routine, form.get("routine"));
   if (outcome !== "sent") return { ...shown, notice: outcome };
   await saveMatches(env, user.id, assumed); // Sending it is the person's yes to these.
-  if (!session.typed) await syncNow(env, user.id); // Clears whatever auto-sync was waiting for.
+  if (!session.typed) await settle(env, user.id);
   return { ...shown, done: true, notice: "sent" };
 }
 
@@ -216,13 +218,12 @@ const TYPED = "typed", MAX_TYPED = 5_000, MAX_TEXT = 20_000;
 
 /** The same screen for a session written here, for anyone without an intervals.icu account. The text travels in the form each time and is never stored. */
 async function tryIt(env: Env, user: User, today: string, form: URLSearchParams | null): Promise<Response> {
-  const token = await currentToken(env, user.id, "hevy"), templates = lazily(token);
-  const [matches, slot, { recent }] = await Promise.all([readMatches(env, user.id), readSlot(env, user.id), recentWork(token)]);
+  const account = await readAccount(env, user.id), { matches, slot } = account, token = await account.token("hevy"), templates = lazily(token);
+  const [{ recent }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
   const session: PlannedSession = { id: TYPED, name: "Example session", date: today, minutes: null, description: (form?.get("text") ?? EXAMPLE).slice(0, MAX_TYPED), typed: true };
   const applied = form?.has("do") || form?.has("change") ? await apply(env, user, token, session, matches, recent, templates, form, async () => {}) : null;
   if (applied?.done) return redirect("/try/sent");
   const editor = applied?.editor ?? await openEditor(session, matches, recent, templates, null), notice = applied?.notice ?? null;
-  const current = slot?.routineId ? await readRoutine(token, slot.routineId) : null;
   return tryPage(notice, {
     ...editor, state: "ready", seen: null, replaces: current?.title ?? null, update: current !== null && slot?.eventId === TYPED, changedInHevy: false,
     handOver: notice === "full" && !current ? await listRoutines(token) : null,

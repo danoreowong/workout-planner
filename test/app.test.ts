@@ -553,6 +553,22 @@ describe("auto-sync", () => {
     expect((await b.send("/sessions")).text).not.toContain("Turn on auto-sync");
     expect((await fromIntervals({}, "")).status).toBe(401);
   });
+  it("asks each service for each thing once, so pages stay inside the free plan's processing time", async () => {
+    const { hevy, b } = await auto(), asked = () => { const list = calls.map(({ method, url }) => `${method} ${new URL(url).pathname}`).sort(); calls = []; return list; };
+    const reads = ["GET /api/v1/athlete/0/events", "GET /v1/routines/routine-1", "GET /v1/workouts"];
+    await b.send("/sessions");
+    expect(asked()).toEqual(reads);
+    hevy.events = [tuesday("- Squat 105 kg 3×5"), friday];
+    await fromIntervals(); await settled();
+    const wrote = [...reads, reads[1], "PUT /v1/routines/routine-1"].sort(); // Read back after writing, to know what Hevy kept.
+    expect(asked()).toEqual(wrote);
+    hevy.events = [tuesday("- Squat 90 kg 3×5"), friday];
+    const { form } = await preview(b); asked();
+    expect((await b.post("/sessions", ORIGIN, form)).location).toContain("notice=sent");
+    // Sending also looks again just before writing, and leaves auto-sync nothing to do.
+    expect(asked()).toEqual([...wrote, reads[1]].sort());
+    expect(await state()).toMatchObject({ held: null, due_at: null });
+  });
   it("updates the routine when the calendar changes, and writes nothing when the session is the same", async () => {
     const { hevy } = await auto();
     expect((await fromIntervals()).status).toBe(200); await settled();

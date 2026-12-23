@@ -33,6 +33,7 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/sync.ts` | Auto-sync: who is due, which session is next, and when to wait for the person |
 | `src/webhooks.ts` | Checks messages from Hevy and intervals.icu and marks who is due |
 | `src/store.ts` | Accounts, sessions, connections, matches and Hevy token renewal in D1 |
+| `src/account.ts` | Everything stored for one person, read in one trip |
 | `src/plan.ts` | Reads the text of a planned session into exercises and sets |
 | `src/sources.ts` | Reads the calendar, Hevy's exercises and recent workouts |
 | `src/match.ts` | Suggests which Hevy exercise a name means |

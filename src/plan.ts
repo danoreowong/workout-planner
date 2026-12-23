@@ -115,10 +115,12 @@ function looksLikeExercise(text: string): boolean {
 function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null {
   const prefix = /^([A-Z])\d[.):]?\s+(?=\D)/.exec(line);
   let text = (prefix ? line.slice(prefix[0].length) : line)
-    .replace(SETS_OF, "$1×");
+;
+  // Each check below is a plain search that saves starting up a much larger pattern.
+  if (/set/i.test(text)) text = text.replace(SETS_OF, "$1×");
 
   let restSeconds: number | null = null;
-  const rest = REST.exec(text) ?? REST_LAST.exec(text);
+  const rest = /rest/i.test(text) ? REST.exec(text) ?? REST_LAST.exec(text) : null;
   if (rest) {
     restSeconds = rest[1] ? toSeconds(rest[1], rest[2]) : Number(rest[3]) * 60 + Number(rest[4]);
     if (restSeconds > MAX_SECONDS) throw new Unclear("The rest time looks too long to be right.");
@@ -126,7 +128,7 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   }
 
   let warmup = "";
-  const wu = WARMUP.exec(text);
+  const wu = /w(?:u|arm)/i.test(text) ? WARMUP.exec(text) : null;
   if (wu) {
     const after = text.slice(wu.index + wu[0].length);
     if (WEIGHT_NEXT.test(after)) throw new Unclear("Write warm-ups as weight × reps, such as wu 40×10, 70×5.");
@@ -204,10 +206,10 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   if (!weighed && WEIGHT.test(tail)) throw new Unclear("Put the weight next to the sets, such as 60 kg 3×5.");
 
   // "Squat 100 kh": a mistyped unit would otherwise become part of the name and the weight would be lost.
-  const stray = /\p{L}.*[\s@](\d[\d.,]*\s*\p{L}{0,3})[\s,:]*$/u.exec(head);
+  const stray = /\d/.test(head) && /\p{L}.*[\s@](\d[\d.,]*\s*\p{L}{0,3})[\s,:]*$/u.exec(head);
   if (stray && !/\d\s*(?:cm|mm|in|ft|m|s|deg)$/i.test(stray[1])) throw new Unclear(`“${stray[1].trim()}” isn't a weight this can read. Write it like 100 kg or 225 lb.`);
 
-  const strayAfter = !weighed && /^\s*,?\s*(?:@|at\b)?\s*(\d[\d.,]*\s*(?!(?:rm|s|m|x|h)\b)\p{L}{1,2})(?!\p{L})/iu.exec(tail);
+  const strayAfter = !weighed && /\d/.test(tail) && /^\s*,?\s*(?:@|at\b)?\s*(\d[\d.,]*\s*(?!(?:rm|s|m|x|h)\b)\p{L}{1,2})(?!\p{L})/iu.exec(tail);
   if (strayAfter) throw new Unclear(`“${strayAfter[1].trim()}” isn't a weight this can read. Write it like 100 kg or 225 lb.`);
 
   const comma = head.indexOf(",");
@@ -215,7 +217,7 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   const straight = STRAIGHT_AFTER.exec(head);
   if (straight) { cues.unshift(straight[1]); head = head.slice(0, straight.index); }
   const name = tidy(head);
-  if (!/\p{L}/u.test(name)) throw new Unclear("There is no exercise name.");
+  if (!/[a-z]/i.test(name) && !/\p{L}/u.test(name)) throw new Unclear("There is no exercise name.");
   cues.push(tail);
   return { name, notes: cues.map(tidy).filter(Boolean).join(", "), sets: [...warmups(warmup, lb), ...sets], restSeconds, superset: prefix?.[1] ?? null, unit: lb ? "lb" : "kg" };
 }

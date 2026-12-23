@@ -1,9 +1,9 @@
+import { readAccount } from "./account";
 import { AccessEnded, ProviderError } from "./providers";
 import { sessionTitle } from "./routine";
-import { markOutOfDate, readRoutine, readSlot, sendRoutine, type Slot } from "./send";
+import { markOutOfDate, readRoutine, sendRoutine, type Slot } from "./send";
 import { prepare, surprisesIn, upcoming } from "./session";
 import { recentWork, type LoggedWorkout } from "./sources";
-import { currentToken, readMatches } from "./store";
 
 // Keeps the routine on the next planned session. Webhooks, the new-day check and "Sync now" only mark someone as due;
 // one place does the work, so a missed or repeated message can't leave things half done.
@@ -12,10 +12,11 @@ import { currentToken, readMatches } from "./store";
 export type Held = "match" | "problem" | "surprise" | "edited" | "deleted" | "access" | "failed";
 export type SyncState = { auto: boolean; syncedAt: number | null; held: Held | null; due: boolean };
 
-export async function readSync(env: Env, userId: string): Promise<SyncState> {
-  const row = await env.DB.prepare("SELECT auto, synced_at, held, due_at FROM sync WHERE user_id = ?").bind(userId).first<{ auto: number; synced_at: number | null; held: Held | null; due_at: number | null }>();
-  return { auto: row?.auto === 1, syncedAt: row?.synced_at ?? null, held: row?.held ?? null, due: row?.due_at != null };
-}
+export type SyncRow = { auto: number; synced_at: number | null; held: Held | null; due_at: number | null };
+export const toSync = (row: SyncRow | undefined): SyncState => ({ auto: row?.auto === 1, syncedAt: row?.synced_at ?? null, held: row?.held ?? null, due: row?.due_at != null });
+
+/** After someone sends a session themselves, there's nothing left to wait for. A message that has just arrived still counts. */
+export const settle = (env: Env, userId: string) => env.DB.prepare("UPDATE sync SET held = NULL, synced_at = ? WHERE user_id = ? AND auto = 1").bind(Date.now(), userId).run();
 
 export const setAuto = (env: Env, userId: string, auto: boolean, timeZone: string) => env.DB.prepare(
   `INSERT INTO sync (user_id, auto, time_zone, due_at) VALUES (?1, ?2, ?3, ?4)
@@ -76,20 +77,19 @@ export async function syncIfDue(env: Env, userId: string): Promise<void> {
 }
 
 async function syncOnce(env: Env, userId: string, today: string): Promise<Held | null> {
-  const [planned, matches, slot] = await Promise.all([upcoming(env, userId, today), readMatches(env, userId), readSlot(env, userId)]);
+  const account = await readAccount(env, userId), { matches, slot } = account;
   // Auto-sync only starts after a first send by hand. If the routine is gone, the person removed it.
   if (!slot?.routineId) return "deleted";
-  const token = await currentToken(env, userId, "hevy");
-  const { recent, workouts } = await recentWork(token);
-  const done = await noteDone(env, userId, slot, workouts);
+  const token = await account.token("hevy");
+  const [planned, { recent, workouts }, current] = await Promise.all([upcoming(account, today), recentWork(token), readRoutine(token, slot.routineId)]);
+  if (!current) return "deleted";
+  const done = await noteDone(env, userId, slot, workouts, account.done);
   const waiting = planned.filter(session => !done.has(session.id));
   // Someone who sends Friday's session on a Tuesday wants to do that one first.
   const next = waiting.find(session => slot.byHand && session.id === slot.eventId) ?? waiting[0];
   if (!next) return null;
   const { plan, routine, hash } = await prepare(next, matches);
   if (slot.eventId === next.id && slot.sentHash === hash && hash) return null;
-  const current = await readRoutine(token, slot.routineId);
-  if (!current) return "deleted";
   const edited = current.hash !== slot.hevyHash;
   const held = !routine ? plan.exercises.length ? "match" : "problem" : plan.problems.length ? "problem" : surprisesIn(plan, matches, recent).length ? "surprise" : null;
   if (held || !routine) {
@@ -98,8 +98,7 @@ async function syncOnce(env: Env, userId: string, today: string): Promise<Held |
     return held;
   }
   if (edited && slot.eventId === next.id) return "edited";
-  const outcome = await sendRoutine(env, userId, token, next, routine, { existingOnly: true });
-  if (outcome === "gone") return "deleted";
+  const outcome = await sendRoutine(env, userId, token, next, routine, { existing: current });
   if (outcome !== "sent") throw new ProviderError(`send is ${outcome}`);
   // Someone who trains but never opens the site is still active, so their account isn't cleaned up.
   await env.DB.prepare("UPDATE users SET last_seen_at = ? WHERE id = ?").bind(Date.now(), userId).run();
@@ -107,10 +106,10 @@ async function syncOnce(env: Env, userId: string, today: string): Promise<Held |
 }
 
 /** Works out from the person's workouts which planned sessions have been done, so a missed webhook doesn't matter. */
-export async function noteDone(env: Env, userId: string, slot: Slot | null, workouts: LoggedWorkout[]): Promise<Set<string>> {
-  if (slot?.eventId && slot.routineId && slot.filledAt !== null && workouts.some(({ routineId, startedAt }) => routineId === slot.routineId && startedAt >= slot.filledAt!)) {
+export async function noteDone(env: Env, userId: string, slot: Slot | null, workouts: LoggedWorkout[], done: Set<string>): Promise<Set<string>> {
+  if (slot?.eventId && !done.has(slot.eventId) && slot.routineId && slot.filledAt !== null && workouts.some(({ routineId, startedAt }) => routineId === slot.routineId && startedAt >= slot.filledAt!)) {
     await env.DB.prepare("INSERT OR IGNORE INTO done (user_id, event_id, event_date) VALUES (?, ?, ?)").bind(userId, slot.eventId, slot.eventDate).run();
+    done.add(slot.eventId);
   }
-  const { results } = await env.DB.prepare("SELECT event_id FROM done WHERE user_id = ?").bind(userId).all<{ event_id: string }>();
-  return new Set(results.map(row => row.event_id));
+  return done;
 }

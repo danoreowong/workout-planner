@@ -3,7 +3,7 @@ import { callJson, ProviderError } from "./providers";
 import type { Session } from "./routine";
 
 export const HEVY = "https://api.hevyapp.com/v1";
-const TEMPLATE_PAGES = 12, RECENT_PAGES = [1, 2];
+const TEMPLATE_PAGES = 12;
 export const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => item && typeof item === "object") : [];
 export type Page = Record<string, unknown>;
 
@@ -22,11 +22,10 @@ export type Recent = Map<string, { kg: number; reps: number }>;
 
 export type LoggedWorkout = { routineId: string | null; startedAt: number };
 
-/** The last 20 workouts, newest first. A failed page only means fewer suggestions, warnings and ticks. */
+/** The last 10 workouts, newest first. Without them there are only fewer suggestions, warnings and ticks. */
 export async function recentWork(token: string): Promise<{ recent: Recent; workouts: LoggedWorkout[] }> {
-  const pages = await Promise.allSettled(RECENT_PAGES.map(page => callJson("hevy", `${HEVY}/workouts?page=${page}&pageSize=10`, token)));
+  const logged = await callJson("hevy", `${HEVY}/workouts?page=1&pageSize=10`, token).then(page => list((page as Page).workouts), () => []);
   const recent: Recent = new Map();
-  const logged = pages.flatMap(page => page.status === "fulfilled" ? list((page.value as Page).workouts) : []);
   for (const exercise of logged.flatMap(workout => list(workout.exercises))) {
     const id = exercise.exercise_template_id, sets = list(exercise.sets).filter(set => set.type !== "warmup");
     if (typeof id !== "string") continue;
