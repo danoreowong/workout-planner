@@ -30,7 +30,10 @@ const escape = (text: string) => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt
 type Nav = { href: string; label: string };
 const SETTINGS: Nav = { href: "/settings", label: "Settings" }, SESSIONS: Nav = { href: "/sessions", label: "Your sessions" };
 
-function page(title: string, main: string, status = 200, nav?: Nav): Response {
+/** Floats over the page until it's dismissed, or for a few seconds if it's only good news. Without scripts it sits above the page instead. */
+const banner = (words: string, brief: boolean) => `<div class="notice"${brief ? " data-brief" : ""}><p>${words}</p><button type="button" aria-label="Dismiss"><span aria-hidden="true">×</span></button></div>`;
+
+function page(title: string, main: string, status = 200, nav?: Nav, notice = ""): Response {
   return new Response(`<!doctype html>
 <html lang="en-GB">
 <head>
@@ -44,6 +47,7 @@ function page(title: string, main: string, status = 200, nav?: Nav): Response {
 <link rel="icon" type="image/svg+xml" href="${LOGO_PATH}">
 </head>
 <body>
+<div id="notices" role="status">${notice}</div>
 <header><a class="brand" href="/"><img src="${LOGO_PATH}" alt="" width="40" height="40">Workout Planner</a>${nav ? `<a href="${nav.href}">${nav.label}</a>` : ""}</header>
 <main>
 ${main}
@@ -52,7 +56,6 @@ ${main}
 <p><a href="/privacy">Privacy notice</a> <a href="${REPO}">Source code on GitHub</a></p>
 <p>An independent app. Hevy and intervals.icu didn't make it and don't endorse it.</p>
 </footer>
-<div id="toast" role="status"></div>
 </body>
 </html>`, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
@@ -61,8 +64,8 @@ ${main}
 const button = (action: string, label: string, kind = "") => `<form method="post" action="${action}"><button class="${kind}">${label}</button></form>`;
 
 export function homePage(env: Env, user: User | null, notice: string | null): Response {
-  const message = notice && Object.hasOwn(NOTICES, notice) ? `<p class="notice" role="status">${NOTICES[notice as Notice]}</p>` : "";
-  return page("Workout Planner", message + (user ? account(env, user) : welcome(env)));
+  const message = notice && Object.hasOwn(NOTICES, notice) ? banner(NOTICES[notice as Notice], ["signed_in", "signed_out", "intervals_disconnected", "cancelled"].includes(notice)) : "";
+  return page("Workout Planner", user ? account(env, user) : welcome(env), 200, undefined, message);
 }
 
 // "redy" is deliberate: a play on Hevy.
@@ -101,16 +104,16 @@ ${example()}
 </section>`;
 }
 
-// Each line runs as one barbell from the plan to the routine. Plates are per side on a 20 kg bar, heaviest first,
+// On a wide screen each line runs as one barbell from the plan to the routine. On a phone it's two blocks, what you write and
+// what you get, with only the loaded end of each bar. Plates are per side on a 20 kg bar, heaviest first,
 // in competition colours: 25 kg red, 20 kg blue, 15 kg yellow, 10 kg green.
 function example(): string {
   const lift = (typed: string, plates: number[], name: string, sets: string) => `<li>
 <span class="typed">${typed}</span>
-<span class="bar" role="img" aria-label="${plates.join(", ")} kg each side"><i class="shaft"></i><i class="collar"></i>${plates.map(kg => `<i class="plate kg${kg}"></i>`).join("")}<i class="sleeve"></i></span>
 <span class="routine"><b>${name}</b> ${sets}</span>
+<span class="bar" role="img" aria-label="${plates.join(", ")} kg each side"><i class="shaft"></i><i class="collar"></i>${plates.map(kg => `<i class="plate kg${kg}"></i>`).join("")}<i class="sleeve"></i></span>
 </li>`;
   return `<section class="example" aria-label="Example session">
-<p class="key">You write the line above each bar in intervals.icu. You start the one below it in Hevy.</p>
 <div class="ends"><p>What you write in intervals.icu</p><p>What you start in Hevy</p></div>
 <ul>
 ${lift("Squat 130 kg 3×5", [25, 20, 10], "Squat (Barbell)", "3 sets of 5 at 130 kg")}
@@ -122,7 +125,7 @@ ${lift("OHP 50 kg 4×6", [15], "Overhead Press (Barbell)", "4 sets of 6 at 50 kg
 
 const TRY_BUTTON = (kind = "") => `<p><a class="button ${kind}" href="/try">Try an example session</a></p>`;
 
-export const settingsPage = (env: Env, user: User, matches: Matches, notice: string | null) => page("Settings – Workout Planner", sessionNotice(notice) + account(env, user, matches), 200, user.connected.includes("intervals") ? SESSIONS : undefined);
+export const settingsPage = (env: Env, user: User, matches: Matches, notice: string | null) => page("Settings – Workout Planner", account(env, user, matches), 200, user.connected.includes("intervals") ? SESSIONS : undefined, sessionNotice(notice));
 
 function account(env: Env, user: User, matches: Matches = new Map()): string {
   const connected = user.connected.includes("intervals"), open = isReady(env, "intervals");
@@ -201,13 +204,13 @@ const SESSION_NOTICES: Record<string, string> = {
   refused: "Hevy didn't accept this routine, so nothing was changed. Please try again, or check the exercises.",
   unknown: "Hevy didn't confirm this in time. It may have worked, so check Hevy. If it isn't there, wait a minute and send again.",
 };
-/** Good news needs no more than a moment when the page updates in place. Everything else stays until it's dealt with. */
+/** Good news needs no more than a moment. Everything else stays until it's dismissed. */
 const BRIEF = ["connected", "saved", "in_sync", "checked", "reset", "forgotten", "auto_on", "auto_off", "synced", "sent"];
 /** With a link to the line it's about, which may be a long way down on a phone. */
 function sessionNotice(notice: string | null, rows: Row[] = []): string {
   if (!notice || !Object.hasOwn(SESSION_NOTICES, notice)) return "";
   const about = ["choose", "some", "unread"].includes(notice) ? rows.find(row => row.open && row.at !== null) : notice === "check" ? rows.find(row => row.last) : undefined;
-  return `<p class="notice" role="status"${BRIEF.includes(notice) ? " data-brief" : ""}>${SESSION_NOTICES[notice]}${about ? ` <a href="#line-${about.at}">Go to it</a>` : ""}</p>`;
+  return banner(`${SESSION_NOTICES[notice]}${about ? ` <a href="#line-${about.at}">Go to it</a>` : ""}`, BRIEF.includes(notice));
 }
 
 export function sessionsPage(view: SessionsView): Response {
@@ -221,14 +224,14 @@ export function sessionsPage(view: SessionsView): Response {
   const isOpen = ({ session }: Listed) => session.id === open?.session.id, opened = sessions.find(isOpen), others = sessions.filter(item => !isOpen(item));
   // The offer comes right after a first real send. Before that, it would only be in the way.
   const syncFirst = sync && (sync.auto || current?.state === "sent");
-  return page("Your next gym session – Workout Planner", `${sessionNotice(notice, open?.rows)}<h1>Your next gym session</h1>
+  return page("Your next gym session – Workout Planner", `<h1>Your next gym session</h1>
 ${syncFirst && (held || !sync.auto) ? syncSection(sync) : ""}
 ${open && opened ? editorSection(open, "/sessions", `<input type="hidden" name="event" value="${escape(open.session.id)}">`, after(opened)) : ""}
 ${others.map(item => sessionLine(item, matches, after(item))).join("\n")}
 ${sessions.length ? "" : `<p>There are no gym sessions on your intervals.icu calendar for the next two weeks. Add one with the type Weight Training, with each exercise on its own line, such as “- Squat 60 kg 3×5”.</p>
 <p><a class="button" href="https://intervals.icu">Open intervals.icu</a></p>${TRY_BUTTON("quiet")}`}
 ${sync && !(syncFirst && (held || !sync.auto)) && sessions.length ? syncSection(sync) : ""}
-<p><a href="/plan-with-ai">Plan with an AI assistant</a></p>`, 200, SETTINGS);
+<p><a href="/plan-with-ai">Plan with an AI assistant</a></p>`, 200, SETTINGS, sessionNotice(notice, open?.rows));
 }
 
 const HELD: Record<Held, string> = {
@@ -423,7 +426,7 @@ export function tryPage(notice: string | null, view: EditorView): Response {
 <label for="text">One exercise per line, starting with a dash</label>
 <textarea id="text" name="text" rows="9" maxlength="5000" spellcheck="false">${text}</textarea>
 <button class="quiet">Read my changes</button></form></section>
-<div id="result">${sessionNotice(notice, view.rows)}${editorSection(view, "/try", `<input type="hidden" name="text" value="${text}">`, null)}</div>`, 200, SETTINGS);
+<div id="result">${editorSection(view, "/try", `<input type="hidden" name="text" value="${text}">`, null)}</div>`, 200, SETTINGS, sessionNotice(notice, view.rows));
 }
 
 export const trySentPage = (env: Env, user: User, date: string) => page("Sent to Hevy – Workout Planner", `<h1>It's in Hevy</h1>

@@ -293,6 +293,14 @@ describe("clean-up and page safety", () => {
     expect(logo.text).toMatch(/^<svg /);
     expect((await b.send("/")).text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg\?v=\w+">/);
   });
+  it("floats every message over the page, with a way to dismiss it", async () => {
+    hevyAccount([tuesday()]); const b = await matched(), box = (html: string) => html.match(/<div id="notices" role="status">(.*?)<\/div>\n?<\/div>|<div id="notices" role="status">(.*)<\/div>/)![0];
+    for (const [path, says, brief] of [["/?notice=signed_out", "You're signed out.", true], ["/?notice=expired", "Please try again", false], ["/sessions?notice=sent", "Sent to Hevy.", true], ["/sessions?notice=unknown", "didn't confirm", false], ["/settings?notice=forgotten", "Forgotten.", true]] as const) {
+      const who = path.startsWith("/?") ? new Browser() : b, html = (await who.send(path)).text, notice = box(html);
+      expect(notice, path).toContain(says); expect(notice).toContain('aria-label="Dismiss"'); expect(notice.includes("data-brief"), path).toBe(brief); expect(html.slice(html.indexOf("<main>"))).not.toContain(says);
+    }
+    expect((await b.send("/sessions")).text).toContain('<div id="notices" role="status"></div>');
+  });
   it("ignores unknown notices and sets security headers", async () => {
     const r = await new Browser().send("/?notice=%3Cscript%3E");
     expect(r.text.split("<script")).toHaveLength(2);
