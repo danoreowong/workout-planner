@@ -1,9 +1,9 @@
-import { readAccount } from "./account";
+import { readAccount, type Account } from "./account";
 import { AccessEnded, ProviderError } from "./providers";
 import { sessionTitle } from "./routine";
-import { markOutOfDate, readRoutine, sendRoutine, type Slot } from "./send";
+import { markOutOfDate, readRoutine, sendRoutine, type HevyCopy, type Slot } from "./send";
 import { prepare, surprisesIn, upcoming } from "./session";
-import { recentWork, type LoggedWorkout } from "./sources";
+import { recentWork, type LoggedWorkout, type PlannedSession, type Recent } from "./sources";
 
 // Keeps the routine on the next planned session. Webhooks, the new-day check and "Sync now" only mark someone as due;
 // one place does the work, so a missed or repeated message can't leave things half done.
@@ -35,9 +35,12 @@ export async function markDue(env: Env, by: "users.hevy_user_id" | "connections.
   return results.map(row => row.user_id);
 }
 
+/** What a page has just read. Passing it on saves asking both services for the same things again while someone waits. */
+export type Known = { account: Account; planned: PlannedSession[]; recent: Recent; workouts: LoggedWorkout[]; current: HevyCopy | null };
+
 /** For something the person has just done on this site. Does nothing if they haven't turned auto-sync on. */
-export async function syncNow(env: Env, userId: string): Promise<void> {
-  for (const id of await markDue(env, "users.id", [userId])) await syncIfDue(env, id, true);
+export async function syncNow(env: Env, userId: string, known?: Known): Promise<void> {
+  for (const id of await markDue(env, "users.id", [userId])) await syncIfDue(env, id, true, known);
 }
 
 // Intl loads a whole locale just to format a date, which took longer than the rest of a page. Temporal doesn't.
@@ -61,7 +64,7 @@ export async function runDue(env: Env): Promise<void> {
   for (const { user_id } of results) await syncIfDue(env, user_id);
 }
 
-export async function syncIfDue(env: Env, userId: string, asked = false): Promise<void> {
+export async function syncIfDue(env: Env, userId: string, asked = false, known?: Known): Promise<void> {
   const now = Date.now();
   // Counted before starting: a try that uses up its processing time is stopped without getting to say so.
   const claim = await env.DB.prepare("UPDATE sync SET busy_until = ?1, attempts = attempts + 1 WHERE user_id = ?2 AND auto = 1 AND due_at <= ?3 AND coalesce(busy_until, 0) <= ?3 RETURNING due_at, attempts, time_zone")
@@ -74,7 +77,7 @@ export async function syncIfDue(env: Env, userId: string, asked = false): Promis
   ).bind(claim.due_at, Date.now(), today, held, userId).run();
   if (claim.attempts > MAX_ATTEMPTS) { await finish("failed"); return; }
   try {
-    const result = await syncOnce(env, userId, today, asked);
+    const result = await syncOnce(env, userId, today, asked, known);
     if (typeof result === "number") await env.DB.prepare("UPDATE sync SET busy_until = NULL, attempts = 0, due_at = max(due_at, ?) WHERE user_id = ?").bind(result, userId).run();
     else await finish(result);
   } catch (error) {
@@ -86,12 +89,13 @@ export async function syncIfDue(env: Env, userId: string, asked = false): Promis
 }
 
 /** What it's waiting for the person to do, null when all is well, or a time to try again. */
-async function syncOnce(env: Env, userId: string, today: string, asked: boolean): Promise<Held | null | number> {
-  const account = await readAccount(env, userId), { matches, slot } = account;
+async function syncOnce(env: Env, userId: string, today: string, asked: boolean, known?: Known): Promise<Held | null | number> {
+  const account = known?.account ?? await readAccount(env, userId), { matches, slot } = account;
   // Auto-sync only starts after a first send by hand. If the routine is gone, the person removed it.
   if (!slot?.routineId) return "deleted";
   const token = await account.token("hevy");
-  const [planned, { recent, workouts }, current] = await Promise.all([upcoming(account, today), recentWork(token), readRoutine(token, slot.routineId)]);
+  const [planned, { recent, workouts }, current] = known ? [known.planned, known, known.current]
+    : await Promise.all([upcoming(account, today), recentWork(token), readRoutine(token, slot.routineId)]);
   if (!current) return "deleted";
   const done = await noteDone(env, userId, slot, workouts, account.done);
   const saved = workouts.find(({ routineId }) => routineId === slot.routineId)?.savedAt ?? 0, since = Date.now() - saved;

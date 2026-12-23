@@ -13,6 +13,8 @@ Public, multi-user Cloudflare Worker that turns planned gym sessions from interv
 - Hevy developer terms: no combining data across users, no AI training, delete data as soon as a user disconnects. Ask only for scopes in use.
 - If what the app stores changes, update the privacy notice in `src/pages.ts` in the same change.
 - Text in a session, exercise or routine name comes from other people's accounts: `escape()` it on every page. `readPlan` must stay quick for any text, because one slow session can use up a whole run.
+- Every page works without scripts. `src/script.ts` only makes it quicker, and the security policy allows no other script, inline or from elsewhere.
+- Design: borrow how Material Design 3 behaves (48 px tap areas, press feedback, errors at the box that's wrong, one main button), not how it looks. Colour belongs to the plates.
 - Every form and sign-in attempt goes through `tooMany` first, so one person can't use up limits everyone shares.
 - Free plan limits: 10 ms CPU and 50 subrequests per invocation, D1 queries included.
 
