@@ -63,6 +63,10 @@ textarea{display:block;margin-bottom:1rem;resize:vertical;max-width:40rem}
 .row{display:flex;flex-wrap:wrap;gap:.75rem}
 h3+ul{margin-top:.75rem}
 form+p{margin-top:1rem}
+.week{list-style:none;padding:0}
+.week span{color:var(--soft)}
+.week li>span:first-child{display:inline-block;width:6.5rem}
+.week b+span{margin-left:.5rem}
 .routine-notes{color:var(--soft)}
 .saved{list-style:none;padding:0}
 .saved li{display:flex;justify-content:space-between;align-items:center;gap:1rem}

@@ -759,7 +759,7 @@ describe("trying it without intervals.icu", () => {
     expect(hevy.routines).toMatchObject([{ id: "old", folder_id: 7, title: expect.stringContaining("Example session") }]);
   });
   it("needs a sign-in, escapes what's typed and copes with nothing to read", async () => {
-    expect((await new Browser().send("/try")).location).toBe("/?notice=sign_in_first");
+    expect((await new Browser().send("/try")).location).toBe("/demo");
     hevyAccount([]); const b = await signedIn();
     expect((await b.post("/try", "https://evil.test", { text: TEXT })).status).toBe(403);
     const odd = (await b.post("/try", ORIGIN, { text: "</textarea><script>alert(1)</script>" })).text;
@@ -788,5 +788,23 @@ describe("the sessions page", () => {
     await b.post("/auto-sync", ORIGIN, { on: "1" });
     const page = (await b.send("/sessions")).text;
     expect(page).toContain("Goes to Hevy after Strength A"); expect(page).toContain("Send this one now"); expect(page).toContain("Open the Workout tab in Hevy and look for “Strength A – Tue 5 Jan”");
+  });
+});
+
+describe("the demo", () => {
+  it("shows the whole loop to someone with no account, without calling or storing anything", async () => {
+    expect((await new Browser().send("/")).text).toContain('href="/demo"');
+    const page = (await new Browser().send("/demo")).text;
+    expect(page).toContain("Overhead Press (Barbell)"); expect(page).toContain("3 sets of 5 at 100 kg, 3 min rest"); expect(page).toMatch(/<h3>Strength A – \w{3} \d+ \w+<\/h3>/);
+    expect(page).not.toContain("you'd choose what"); expect(page).not.toContain("Not included"); expect(page).not.toContain("<script"); expect(page).toContain('href="/auth/hevy"');
+    const next = (await new Browser().post("/demo", ORIGIN, { done: "1" })).text;
+    expect(next).toMatch(/<h3>Strength B – /); expect(next).toContain("Dumbbell Row"); expect(next).not.toContain("you'd choose what"); expect(next).toContain("Start again");
+    expect(calls).toEqual([]); expect(await rows("SELECT id FROM users UNION ALL SELECT user_id FROM matches")).toEqual([]);
+  });
+  it("reads what's typed, points out problems and escapes it", async () => {
+    const page = (await new Browser().post("/demo", ORIGIN, { text: "- Bench 60 3×5\n- Zercher <b>thing</b> 40 kg 3×5\n- RDL 80 kg 3×8" })).text;
+    expect(page).toContain("Not included until you fix it above"); expect(page).toContain("Romanian Deadlift (Barbell)");
+    expect(page).toContain("you'd choose what"); expect(page).not.toContain("<b>thing</b>");
+    expect((await new Browser().post("/demo", ORIGIN, { text: "" })).text).toContain("There are no exercises here yet");
   });
 });

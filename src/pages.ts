@@ -1,4 +1,5 @@
 import { CSS_PATH, FONT_PATH, LOGO_PATH } from "./assets";
+import type { Demo } from "./demo";
 import { INSTRUCTIONS } from "./guide";
 import type { Kind, Match, Matches, Suggestion, Template } from "./match";
 import { matchFor } from "./match";
@@ -63,8 +64,8 @@ export function homePage(env: Env, user: User | null, notice: string | null): Re
 function welcome(env: Env): string {
   return `<h1>Your next gym session, redy in Hevy</h1>
 <p class="lead">For endurance athletes who lift. Plan your rides, runs and gym sessions together in intervals.icu, a free training calendar. Your next gym session is then waiting in Hevy as a routine.</p>
-${isReady(env, "hevy") ? `<p><a class="button" href="/auth/hevy">Sign in with Hevy</a></p>` : `<p><strong>Sign-in opens soon.</strong></p>`}
-<p class="steps">You'll sign in with your Hevy account, then connect intervals.icu. There's no new account or password to set up. Not on intervals.icu? Sign in and try an example session.</p>
+${isReady(env, "hevy") ? `<p class="row"><a class="button" href="/auth/hevy">Sign in with Hevy</a><a class="button quiet" href="/demo">See a demo</a></p>` : `<p><strong>Sign-in opens soon.</strong> <a href="/demo">See a demo</a></p>`}
+<p class="steps">You'll sign in with your Hevy account, then connect intervals.icu. There's no new account or password to set up. The demo needs no account at all.</p>
 ${example()}
 <section class="split">
 <h2>Why it exists</h2>
@@ -330,6 +331,33 @@ ${handOver ? `<p>Everything in the routine you choose is <strong>replaced for go
 </div></section>`;
 }
 
+export function demoPage(env: Env, user: User | null, { days, text, session, plan, matches, toAsk, done }: Demo): Response {
+  const when = (date: string) => day(date, true), next = days[2];
+  const state = (i: number, gym: boolean) => !gym ? "" : i === 0 ? (done ? "Done" : "In Hevy now") : done ? "In Hevy now" : "Next";
+  return page("Demo – Workout Planner", `<h1>See how it works</h1>
+<p class="lead">A made-up week, with no account needed. Nothing you type is saved.</p>
+<section class="split"><h2>1. You plan your week in intervals.icu</h2><div>
+<ul class="week">${days.map(({ date, name, gym }, i) => `<li><span>${when(date)}</span> ${gym ? `<b>${name}</b>` : name}${gym ? ` <span>${state(i, gym)}</span>` : ""}</li>`).join("")}</ul>
+${done ? "" : `<form method="post" action="/demo#result">
+<label for="text">Strength A, as you'd write it on your calendar</label>
+<textarea id="text" name="text" rows="8" maxlength="5000" spellcheck="false">${escape(text)}</textarea>
+<p>Change a weight, add an exercise, or delete a “kg” to see what happens.</p>
+<button class="quiet">Read my changes</button></form>`}</div></section>
+<section class="split" id="result"><h2>2. It's ready in Hevy</h2><div>
+<h3>${escape(sessionTitle(session))}</h3>
+${plan.exercises.length ? exerciseList(plan, matches, true) : "<p>There are no exercises here yet. Try “- Squat 60 kg 3×5”.</p>"}
+${plan.notes.length ? `<p class="routine-notes">${plan.notes.map(escape).join("<br>")}</p>` : ""}
+${toAsk.length ? `<p>The first time, you'd choose what ${toAsk.map(name => `“${escape(name)}”`).join(" and ")} ${toAsk.length === 1 ? "means" : "mean"} in Hevy. It's remembered after that.</p>` : ""}
+${problemList(plan, "fix it above")}</div></section>
+<section class="split"><h2>3. You lift, and the next one takes its place</h2><div>
+${done ? `<p>Strength A is logged in Hevy, so the same routine now holds Strength B. Your list never fills up with old sessions.</p><p><a class="button quiet" href="/demo">Start again</a></p>`
+    : `<p>Start the routine in Hevy and log your sets as usual. With auto-sync on, ${next.name} then moves into the same routine by itself.</p>
+<form method="post" action="/demo#result"><input type="hidden" name="done" value="1"><button class="quiet">Finish Strength A</button></form>`}</div></section>
+<section class="split"><h2>Use it for real</h2><div>
+${user ? `<p><a class="button" href="/">Go to your account</a></p>`
+    : isReady(env, "hevy") ? `<p>Sign in with Hevy, then connect intervals.icu. You check every session before it's sent, until you choose auto-sync.</p><p><a class="button" href="/auth/hevy">Sign in with Hevy</a></p>` : `<p>Sign-in opens soon.</p>`}</div></section>`, 200, user ? SETTINGS : undefined);
+}
+
 export type TryView = Pick<SessionsView, "matches" | "toMatch" | "templates"> & { text: string; notice: string | null; plan: Plan; send: SendView | null };
 
 export function tryPage({ text, notice, matches, toMatch, templates, plan, send }: TryView): Response {
@@ -377,7 +405,7 @@ export function privacyPage(env: Env): Response {
     ["intervals.icu athlete ID and access token", "intervals.icu", "To read your planned gym sessions and to be told when they change"],
     ["Planned gym sessions for the next 14 days: name, date, duration, description", "intervals.icu", "To fill your “Up next” routines. The app stores each session's ID and date and a fingerprint (hash) of its description, not the text"],
     ["Workouts you have logged, and Hevy's exercise list", "Hevy", "To match exercise names in your plan, and to see when a planned session has been done. Workout history is read, not stored"],
-    ["A session you type or edit on the example page", "You", "To turn it into a routine. Read, not stored"],
+    ["A session you type or edit on the demo or example page", "You", "To turn it into a routine. Read, not stored"],
     ["Exercise matches you confirm", "You", "So you only confirm each name once"],
     ["ID of the routine the app fills, and a fingerprint (hash) of what it last wrote there", "Hevy", "To update the right routine, never touch any others, and notice if you've changed it"],
     ["ID and date of each planned session you've done", "Hevy and intervals.icu", "To move on to your next session. Deleted 30 days after the session"],
