@@ -27,8 +27,12 @@ export type Session = { name: string; date: string; minutes: number | null; type
 
 export const DEFAULT_REST = 120;
 
-export const day = (date: string, weekday: boolean) =>
-  new Intl.DateTimeFormat("en-GB", { ...(weekday && { weekday: "short" }), day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`)).replace(",", "");
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"];
+/** "Tue 5 Jan". Written out because the first use of Intl.DateTimeFormat takes longer than the rest of a page. */
+export function day(date: string, weekday: boolean): string {
+  const at = new Date(`${date}T00:00:00Z`);
+  return `${weekday ? `${DAYS[at.getUTCDay()]} ` : ""}${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]}`;
+}
 
 export const sessionTitle = (session: Session) => `${session.name.trim() || "Gym session"} – ${day(session.date, true)}`;
 
