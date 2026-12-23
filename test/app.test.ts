@@ -172,6 +172,7 @@ describe("account controls", () => {
       expect((await b.send(path, { method: "POST" })).status).toBe(403);
       expect((await b.send(path)).status).toBe(404);
     }
+    expect((await b.post("/demo", "https://evil.test", { text: "- Squat 3×5" })).status).toBe(403);
     expect(await rows("SELECT * FROM users")).toHaveLength(1);
   });
   it("ends the session on sign-out, even for a copied cookie", async () => {
@@ -206,17 +207,18 @@ describe("hostile input", () => {
 
   it("never puts text from a calendar, Hevy or a form on a page unescaped", async () => {
     const lines = `- Squat ${BAD} 100 kg 3×5, tight ${BAD}\n- ${BAD} 20 kg 3×5\n- Row 60 3×5 ${BAD}\n- Pull-ups 3×8`;
-    const hevy = hevyAccount([gym(lines, { name: BAD }), gym(lines, { id: 2, name: `B ${BAD}`, start_date_local: "2027-01-06T00:00:00" })], { limit: 1 });
-    const templates = [...TEMPLATES, { id: "CUSTOM01", title: `Squat ${BAD}`, type: "weight_reps" }], account = reply;
+    const hevy = hevyAccount([gym(lines, { name: BAD }), gym(lines, { id: 2, name: `B ${BAD}`, start_date_local: "2027-01-06T00:00:00" }), gym(lines, { id: `3 ${BAD}`, start_date_local: "2027-01-07T00:00:00" })], { limit: 1 });
+    const templates = [...TEMPLATES, { id: "CUSTOM01", title: `Squat ${BAD}`, type: "weight_reps" }, { id: `C2 ${BAD}`, title: `Squat two ${BAD}`, type: "weight_reps" }, { id: "CUSTOM03", title: `Hold ${BAD}`, type: "duration" }], account = reply;
     reply = call => new URL(call.url).pathname === "/v1/exercise_templates" ? Response.json({ page: 1, page_count: 1, exercise_templates: templates }) : account(call);
-    hevy.routines.push({ id: "theirs", title: `Mine ${BAD}`, folder_id: null, created_at: "2026-12-01T00:00:00Z", exercises: [] });
+    for (const id of ["theirs", `R2 ${BAD}`]) hevy.routines.push({ id, title: `Mine ${BAD}`, folder_id: null, created_at: "2026-12-01T00:00:00Z", exercises: [] });
     const b = await matched(), db = await mf.getD1Database("DB");
     await db.prepare("INSERT INTO matches SELECT id, ?, 'weight', 'CUSTOM01', ?, 0 FROM users").bind(`x ${BAD}`, `Squat ${BAD}`).run();
-    for (const path of ["/sessions", "/sessions?event=2", `/sessions?event=${encodeURIComponent(BAD)}&notice=${encodeURIComponent(BAD)}`, "/settings", "/try", `/try/sent?notice=${encodeURIComponent(BAD)}`, `/${encodeURIComponent(BAD)}`]) escaped((await b.send(path)).text);
-    const page = (await b.send("/sessions?event=1")).text, form = fields(page);
-    expect(page).toContain("onerror"); // The text is there, as text.
+    for (const path of ["/sessions", "/sessions?event=2", `/sessions?event=${encodeURIComponent(`3 ${BAD}`)}`, `/sessions?event=${encodeURIComponent(BAD)}&notice=${encodeURIComponent(BAD)}`, "/settings", "/try", `/try/sent?notice=${encodeURIComponent(BAD)}`, `/${encodeURIComponent(BAD)}`]) escaped((await b.send(path)).text);
+    const opened = async () => (await b.send("/sessions?event=1")).text;
+    expect(await opened()).toContain("onerror"); // The text is there, as text.
+    expect(escaped((await b.post("/sessions", ORIGIN, { ...fields(await opened()), do: "save", "other-0": `Hold ${BAD}` })).text)).toContain("can&#39;t hold a weight in Hevy");
     const attempts: Record<string, string>[] = [{ do: "save", "line-0": `Squat ${BAD} 90 kg 3×5`, "pick-0": BAD, "other-0": BAD }, { do: "save", "sets-0": BAD, "weight-0": BAD, "notes-0": BAD, "warmup-0": BAD, "other-1": BAD }, { do: "save", "name-new": BAD, "sets-new": BAD }, { do: BAD, remove: BAD }, { do: "send", hash: BAD }, { do: "send", routine: BAD }];
-    for (const more of attempts) escaped((await b.post("/sessions", ORIGIN, { ...form, ...more })).text);
+    for (const more of attempts) escaped((await b.post("/sessions", ORIGIN, { ...fields(await opened()), ...more })).text);
     const text = `- Squat 100 kg 3×5, ${BAD}\n- ${BAD} 3×5`;
     escaped((await b.post("/try", ORIGIN, { text })).text);
     escaped((await b.post("/try", ORIGIN, { text: `- Squat 100 kg 3×5, ${BAD}`, do: "send", hash: "" })).text);
@@ -229,11 +231,10 @@ describe("hostile input", () => {
     await b.post("/sessions", ORIGIN, { ...ready, routine: "theirs" });
     const sent = escaped((await b.send("/sessions?event=1")).text), next = escaped((await b.send("/sessions?event=2")).text);
     expect(sent).toContain("ready to start"); expect(next).toContain("This replaces “"); expect(next).toContain("Not included");
+    await b.post("/auto-sync", ORIGIN, { on: "1" });
+    expect(escaped((await b.send("/sessions?event=2")).text)).toContain("Goes to Hevy after");
   });
 
-  it("only takes forms from this site, including the demo", async () => {
-    expect((await new Browser().post("/demo", "https://evil.test", { text: "- Squat 3×5" })).status).toBe(403);
-  });
 
   it("slows down anyone sending far more requests than a person would, without affecting others", async () => {
     await mf.dispose(); await start(configured, 5);
@@ -297,12 +298,9 @@ describe("clean-up and page safety", () => {
     expect(css.text).toContain(paths.find(p => p.startsWith("/font"))!);
     expect((await b.send("/style.css?v=old")).headers.get("Cache-Control")).toBe("no-cache");
     expect(home.headers.get("Content-Security-Policy")).toContain("font-src 'self'");
-  });
-  it("serves the logo and uses it as the icon", async () => {
-    const b = new Browser(), logo = await b.send("/logo.svg");
-    expect(logo.headers.get("Content-Type")).toBe("image/svg+xml");
-    expect(logo.text).toMatch(/^<svg /);
-    expect((await b.send("/")).text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg\?v=\w+">/);
+    const logo = await b.send("/logo.svg");
+    expect(logo.headers.get("Content-Type")).toBe("image/svg+xml"); expect(logo.text).toMatch(/^<svg /);
+    expect(home.text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/logo\.svg\?v=\w+">/);
   });
   it("floats every message over the page, with a way to dismiss it", async () => {
     hevyAccount([tuesday()]); const b = await matched(), box = (html: string) => html.match(/<div id="notices" role="status">(.*?)<\/div>\n?<\/div>|<div id="notices" role="status">(.*)<\/div>/)![0];
@@ -391,11 +389,6 @@ describe("your gym sessions", () => {
     const near = (await b.post("/sessions", ORIGIN, { ...row, "other-0": "weighted pullup" })).text; expect(near).toContain('<option value="PULLUP02">');
     expect((await b.post("/sessions", "https://elsewhere.test", { ...row, "pick-0": "PULLUP02" })).status).toBe(403);
     expect(await rows("SELECT * FROM matches")).toEqual([]);
-  });
-  it("shows text from the calendar and Hevy as text, never as HTML", async () => {
-    serve([gym('- <img src=x> 60 kg 3×5, <b>bold</b>\n- "><script> 3', { name: "<script>alert(1)</script>" })], [...TEMPLATES, { id: '"><i>', title: "<i>Custom img</i>", type: "weight_reps" }]);
-    const page = (await (await connected()).send("/sessions")).text;
-    expect(page.split("<script")).toHaveLength(2); for (const bad of ["<script>", "<img src=x", "<b>bold", "<i>"]) expect(page).not.toContain(bad);
   });
   it("says so when there's nothing planned, and needs both connections", async () => {
     serve([]);

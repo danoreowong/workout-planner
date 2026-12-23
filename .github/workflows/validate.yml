@@ -1,5 +1,6 @@
 name: Validate
-on: [push, pull_request]
+# Merging runs the same tests again in Deploy, so they only need to run here for pull requests.
+on: pull_request
 permissions:
   contents: read
 jobs:
