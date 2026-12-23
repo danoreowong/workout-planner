@@ -443,52 +443,60 @@ ${user.connected.includes("intervals") ? `<p><a class="button" href="/sessions">
 /** "3", "8–10", "45 s", "2 min" or "max" */
 const amount = (set: PlannedSet) => set.seconds ? (set.seconds % 60 ? `${set.seconds} s` : `${set.seconds / 60} min`) : set.repRange ? `${set.repRange.start}–${set.repRange.end}` : String(set.reps ?? "max");
 
+/** The short version comes first. What's stored is kept apart from what's only read, and each row says when it's deleted. */
 export function privacyPage(env: Env): Response {
   const email = env.CONTACT_EMAIL && escape(env.CONTACT_EMAIL);
-  const contact = email ? `<a href="mailto:${email}">${email}</a>` : `<a href="${REPO}/issues">open an issue on GitHub</a> (it's public, so leave out anything private)`;
-  const rows = [
-    ["Hevy user ID", "Hevy", "To identify your account"],
-    ["Hevy access and refresh tokens", "Hevy", "To create and update routines for you"],
-    ["intervals.icu athlete ID and access token", "intervals.icu", "To read your planned gym sessions and to be told when they change"],
-    ["Planned gym sessions for the next 14 days: name, date, duration, description", "intervals.icu", "To fill your “Up next” routines. The app stores each session's ID and date and a fingerprint (hash) of its description, not the text"],
-    ["Workouts you have logged, and Hevy's exercise list", "Hevy", "To match exercise names in your plan, and to see when a planned session has been done. Workout history is read, not stored"],
-    ["A session you type or edit on the demo or example page", "You", "To turn it into a routine. Read, not stored"],
-    ["The text of a session you change here", "You, starting from intervals.icu", "To send your version to Hevy. Deleted 30 days after the session"],
-    ["Exercise matches you confirm", "You", "So you only confirm each name once"],
-    ["ID of the routine the app fills, and a fingerprint (hash) of what it last wrote there", "Hevy", "To update the right routine, never touch any others, and notice if you've changed it"],
-    ["ID and date of each planned session you've done", "Hevy and intervals.icu", "To move on to your next session. Deleted 30 days after the session"],
-    ["Whether auto-sync is on, when it last ran and whether it's waiting for you", "You", "To sync the way you chose"],
-    ["Your time zone, estimated from your internet connection. Stored only if you use auto-sync", "Cloudflare", "To know when your day starts"],
-    ["Your internet (IP) address", "Your browser", "To slow down anyone sending far too many requests before they sign in. Counted for a minute by Cloudflare, not stored by the app"],
-    ["Your email address and what you write, if you send feedback", "You", "To reply, and to fix what's wrong. Kept in an email inbox, not in the app"],
-    ["The country you're visiting from", "Cloudflare", "To show the demo and example in kg or lb. Not stored"],
+  const contact = email ? `email <a href="mailto:${email}">${email}</a>` : `<a href="${REPO}/issues">open an issue on GitHub</a> (it's public, so leave out anything private)`;
+  const stored = [
+    ["Your Hevy and intervals.icu IDs, and the access keys (tokens) they give the app", "To read your plan and fill your routine", "until you disconnect or delete your account"],
+    ["The exercise names in your plans, and the Hevy exercise each one means", "So you only confirm each name once", "until you forget one or delete your account"],
+    ["Which routine the app fills, which session is in it, and a short code (hash) for spotting changes", "To update the right routine, and to notice if you've changed it", "until you delete your account"],
+    ["The text of a session you change here", "To send your version to Hevy", "for 30 days after the session"],
+    ["The ID and date of each planned session you've done", "To move on to the next one", "for 30 days after the session"],
+    ["Whether auto-sync is on, when it last ran, if it's waiting for you, and your time zone", "To sync the way you chose, when your day starts", "until you delete your account"],
+    ["A record that you're signed in", "So you don't have to sign in each time", "for up to 30 days, or until you sign out"],
   ];
-  return page("Privacy notice – Workout Planner", `<article>
-<h1>Privacy notice</h1>
-<p>Last updated: 23 December 2026</p>
-<p>Workout Planner copies planned gym sessions from your intervals.icu calendar into your Hevy account as routines. It is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
-<h2>What the app collects</h2>
-<table><thead><tr><th scope="col">Data</th><th scope="col">From</th><th scope="col">Why</th></tr></thead><tbody>
-${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("\n")}
+  const section = (title: string, content: string) => `<section class="split"><h2>${title}</h2><div>${content}</div></section>`;
+  const points = (items: string[]) => `<ul>${items.map(item => `<li>${item}</li>`).join("")}</ul>`;
+  return page("Privacy notice – Workout Planner", `<h1>Privacy notice</h1>
+<p>Workout Planner is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
+<p class="soft">Last updated 23 December 2026</p>
+${section("In short", points([
+    "The app uses your data to put your next planned gym session in Hevy, and for nothing else.",
+    "It can't change your calendar. In Hevy it only changes the routine it made or you gave it, and only when you send a session or have auto-sync on.",
+    "Your workout history is read, never stored.",
+    "Nothing the app holds is sold, used for advertising or profiling, used to train AI, or sent to an AI service.",
+    "You can delete your account in <a href=\"/settings\">Settings</a>. Everything stored here goes straight away.",
+  ]))}
+${section("What's stored", `<table><thead><tr><th scope="col">What</th><th scope="col">Why</th><th scope="col">Kept</th></tr></thead><tbody>
+${stored.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("\n")}
 </tbody></table>
-<p>When you connect, Hevy also sends your username and profile picture, and intervals.icu sends your name. The app doesn't use or store them. It never receives your passwords or payment details, or your email address unless you send feedback, and it doesn't collect your rides or your health and wellness data.</p>
-<h2>How it is used</h2>
-<p>Only to run the sync you asked for. The legal basis is that processing is necessary to provide the service you requested (UK GDPR Article 6(1)(b)).</p>
-<ul><li>No advertising, profiling or selling of data.</li><li>What the app holds about you is not used to train AI models, and it is not sent to any AI service.</li><li>The app only changes routines it created or that you chose to hand over, and only after you approve a session or turn on auto-sync.</li></ul>
-<h2>Who processes it</h2>
-<ul><li><b>Cloudflare</b> hosts the app and its database. Data may be processed in Cloudflare data centres outside the UK.</li><li><b>Hevy</b> and <b>intervals.icu</b>, which you connect yourself, under their own privacy policies.</li><li><b>Google</b> hosts the inbox that feedback goes to.</li></ul>
-<p>No one else receives your data.</p>
-<h2>Cookies</h2>
-<p>One cookie keeps you signed in for up to 30 days. Another protects each sign-in and lasts up to 10 minutes. There are no tracking cookies.</p>
-<h2>Security</h2>
-<p>Tokens are encrypted at rest and used only on the server, never in your browser. All traffic uses HTTPS.</p>
-<h2>How long it is kept</h2>
-<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>When you end access in Hevy's own settings, the Hevy tokens are deleted as soon as Hevy turns the app away, and the rest 30 days after your last visit unless you connect again.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Emails you send are deleted when they're no longer needed, or when you ask.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
-<h2>Your rights</h2>
-<p>You can ask to see, correct or delete your data, object to its use, or take a copy. You can end access at any time by deleting your account here, or in your Hevy or intervals.icu settings. To make a request, ${contact}. You can also complain to the Information Commissioner's Office at <a href="https://ico.org.uk">ico.org.uk</a>.</p>
-<h2>Children</h2>
-<p>The app is not intended for anyone under 16.</p>
-<h2>Changes</h2>
-<p>If this notice changes, the date at the top will be updated.</p>
-</article>`);
+<p>This comes from you, and from Hevy and intervals.icu once you connect them. Your time zone is Cloudflare's estimate from your internet connection.</p>
+<p>Access keys are encrypted and never reach your browser. All traffic uses HTTPS.</p>`)}
+${section("Read, but not stored", points([
+    "Your intervals.icu calendar for the next two weeks. The app uses the name, date, duration and description of gym sessions, and ignores the rest.",
+    "Your last 10 workouts and your exercise list in Hevy, to match names and to see which sessions you've done.",
+    "Anything you type into the demo or the example session.",
+    "The country you're visiting from, to choose kg or lb.",
+    "Your internet (IP) address. Cloudflare counts requests from it for a minute, to slow down anyone sending far too many.",
+    "Your name, and your Hevy username and picture, which arrive when you connect. The app doesn't use them.",
+  ]))}
+${section("Never collected", "<p>Your passwords, payment details, completed rides, and health or wellness data.</p>")}
+${section("If you send feedback", "<p>Your email address and what you write are used to reply and to fix what's wrong. They're kept in a Google inbox, not in the app, and deleted when they're no longer needed or when you ask.</p>")}
+${section("When you leave", points([
+    "<b>In Settings here</b>, disconnecting intervals.icu deletes its ID and access key straight away. Deleting your account deletes everything stored about you. Routines already in Hevy stay there.",
+    "<b>In Hevy's own settings</b>, ending access means the Hevy access keys are deleted as soon as Hevy turns the app away. The rest goes 30 days after your last visit, unless you connect again.",
+    "<b>After 12 months</b> without use, your account is deleted.",
+    "Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.",
+  ]))}
+${section("Who else is involved", points([
+    "<b>Cloudflare</b> hosts the app and its database. It may process data outside the UK.",
+    "<b>Google</b> hosts the feedback inbox.",
+    "<b>Hevy</b> and <b>intervals.icu</b>, which you connect yourself, have their own privacy policies.",
+    "No one else receives your data.",
+  ]))}
+${section("Cookies", "<p>One keeps you signed in for up to 30 days. Another protects each sign-in and lasts up to 10 minutes. There are no tracking cookies.</p>")}
+${section("Your rights", `<p>You can ask to see, correct or delete your data, object to its use, or take a copy. To make a request, ${contact}. You can also complain to the Information Commissioner's Office at <a href="https://ico.org.uk">ico.org.uk</a>.</p>
+<p>The app uses your data because it needs it to provide the service you asked for (UK GDPR Article 6(1)(b)). For feedback, and for slowing down floods of requests, the basis is a legitimate interest in keeping the app working (Article 6(1)(f)).</p>`)}
+${section("Age and changes", "<p>The app isn't meant for anyone under 16. If this notice changes, so does the date at the top.</p>")}`);
 }

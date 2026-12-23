@@ -266,7 +266,8 @@ describe("planning with an AI assistant", () => {
 describe("clean-up and page safety", () => {
   it("shows the contact email on the privacy page", async () => {
     await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
-    expect((await new Browser().send("/privacy")).text).toContain('href="mailto:hello@planner.test"');
+    const { text } = await new Browser().send("/privacy");
+    expect(text).toContain('To get in touch, email <a href="mailto:hello@planner.test"'); expect(text.indexOf("In short")).toBeLessThan(text.indexOf("What's stored"));
   });
   it("says it's a beta and offers a way to send feedback on every page, even when something has gone wrong", async () => {
     for (const path of ["/", "/demo", "/privacy", "/plan-with-ai", "/nothing-here"]) {
