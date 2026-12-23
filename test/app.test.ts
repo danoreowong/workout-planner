@@ -2,7 +2,7 @@
 import { createHmac } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const ORIGIN = "https://planner.test";
 const configured = {
@@ -16,19 +16,27 @@ const hevyTokens = (user = "hevy-user-1") => Response.json({ access_token: "hevy
 const icuTokens = (scope = "CALENDAR:READ") => Response.json({ access_token: "icu-access", token_type: "Bearer", scope, athlete: { id: "2049151", name: "Jane" } });
 const standard = (call: Call) => call.url === "https://hevy.com/api/token" ? hevyTokens() : call.url === "https://intervals.icu/api/oauth/token" ? icuTokens() : new Response(null, { status: 200 });
 
-/** Runs the built app with a stand-in for Analytics Engine, which can't be read back locally. It keeps exactly what it's given. */
+/**
+ * Runs the built app with a stand-in for Analytics Engine, which can't be read back locally. It keeps exactly what it's given.
+ * DELETE waits for work the app is still doing after its replies, then forgets the counts, so nothing carries over to the next test.
+ */
 const WITH_COUNTS = `import app from "./index.js";
-const seen = [], COUNTS = { writeDataPoint: point => { seen.push(point); } };
+const seen = [], working = new Set(), COUNTS = { writeDataPoint: point => { seen.push(point); } };
+const watched = ctx => ({ waitUntil(work) { ctx.waitUntil(work); working.add(work); const done = () => working.delete(work); work.then(done, done); } });
 export default {
-  fetch: (request, env, ctx) => new URL(request.url).hostname === "counts.test" ? Response.json(seen) : app.fetch(request, { ...env, COUNTS }, ctx),
-  scheduled: (event, env, ctx) => app.scheduled(event, { ...env, COUNTS }, ctx),
+  async fetch(request, env, ctx) {
+    if (new URL(request.url).hostname !== "counts.test") return app.fetch(request, { ...env, COUNTS }, watched(ctx));
+    if (request.method === "DELETE") { await Promise.allSettled(working); seen.length = 0; }
+    return Response.json(seen);
+  },
+  scheduled: (event, env, ctx) => app.scheduled(event, { ...env, COUNTS }, watched(ctx)),
 };`;
 const BUILT = readFileSync("dist/index.js", "utf8");
 const points = async (): Promise<any[]> => (await mf.dispatchFetch("https://counts.test/")).json() as any;
 const counted = async () => (await points()).map(point => point.blobs[0]);
 
 async function start(bindings: Record<string, string> = configured, limit = 10_000) {
-  mf = new Miniflare(convertV4MiniflareOptions({
+  const app = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: "dist", modules: [{ type: "ESModule", path: "dist/start.js", contents: WITH_COUNTS }, { type: "ESModule", path: "dist/index.js", contents: BUILT }], compatibilityDate: "2026-12-08",
     bindings: { APP_ORIGIN: ORIGIN, ...bindings }, d1Databases: ["DB"], ratelimits: { LIMITER: { namespace_id: "1", simple: { limit, period: 60 } } },
     outboundService: async (request: any) => {
@@ -37,12 +45,23 @@ async function start(bindings: Record<string, string> = configured, limit = 10_0
       return reply(call) as any;
     },
   } as any));
-  const db = await mf.getD1Database("DB");
+  const db = await app.getD1Database("DB");
   const sql = readdirSync("migrations").sort().map(file => readFileSync(`migrations/${file}`, "utf8")).join("\n").replace(/^--.*$/gm, "");
   for (const statement of sql.split(";").map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
+  return app;
 }
-beforeEach(async () => { calls = []; reply = standard; await start(); });
-afterEach(() => mf.dispose());
+
+// Starting the app and its database is slow, so most tests share one, with everything in it cleared before each.
+let shared: Miniflare | null = null;
+const restart = async (bindings?: Record<string, string>, limit?: number) => { mf = await start(bindings, limit); }; // For a test that needs other settings.
+async function clear() {
+  await mf.dispatchFetch("https://counts.test/", { method: "DELETE" });
+  const db = await mf.getD1Database("DB");
+  await db.batch((await tables()).map(name => db.prepare(`DELETE FROM ${name}`)));
+}
+beforeEach(async () => { mf = shared ??= await start(); await clear(); calls = []; reply = standard; });
+afterEach(async () => { if (mf !== shared) await mf.dispose(); });
+afterAll(() => shared?.dispose());
 
 class Browser {
   cookies = new Map<string, string>();
@@ -71,11 +90,12 @@ class Browser {
 }
 /** What someone reads, without the markup. */
 const words = (page: string) => page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+const tables = async () => (await rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '_cf%'")).map(({ name }) => name as string);
 const rows = async (sql: string) => (await (await mf.getD1Database("DB")).prepare(sql).all<any>()).results;
 
 describe("before the apps are approved", () => {
   it("shows the site with sign-in closed", async () => {
-    await mf.dispose(); await start({});
+    await restart({});
     const b = new Browser();
     const home = await b.send("/");
     expect(home.status).toBe(200);
@@ -85,11 +105,11 @@ describe("before the apps are approved", () => {
     expect((await b.send("/privacy")).status).toBe(200);
   });
   it("keeps sign-in closed if the encryption key is malformed", async () => {
-    await mf.dispose(); await start({ ...configured, TOKEN_KEY: "too-short" });
+    await restart({ ...configured, TOKEN_KEY: "too-short" });
     expect((await new Browser().send("/auth/hevy")).status).toBe(503);
   });
   it("lets people use Hevy while intervals.icu is pending", async () => {
-    await mf.dispose(); await start({ ...configured, INTERVALS_CLIENT_ID: "" });
+    await restart({ ...configured, INTERVALS_CLIENT_ID: "" });
     const b = new Browser(); await b.connect("hevy");
     expect((await b.send("/")).text).toContain("Waiting for intervals.icu to approve");
   });
@@ -196,8 +216,7 @@ describe("account controls", () => {
     hevyAccount([tuesday(), friday]); const b = await matched(), db = await mf.getD1Database("DB");
     await b.post("/sessions", ORIGIN, (await preview(b)).form); await b.post("/auto-sync", ORIGIN, { on: "1" });
     await db.batch(["INSERT INTO done SELECT id, '9', '2027-01-01' FROM users", "INSERT INTO edits SELECT id, '9', '2027-01-01', 'x', 'x' FROM users"].map(sql => db.prepare(sql)));
-    const tables = (await rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '_cf%'")).map(({ name }) => name as string);
-    const counts = async () => Object.fromEntries(await Promise.all(tables.map(async name => [name, (await rows(`SELECT count(*) AS n FROM ${name}`))[0].n])));
+    const counts = async () => Object.fromEntries(await Promise.all((await tables()).map(async name => [name, (await rows(`SELECT count(*) AS n FROM ${name}`))[0].n])));
     expect(Object.values(await counts()).every(n => Number(n) > 0)).toBe(true);
     await b.post("/account/delete");
     expect(Object.values(await counts()).every(n => n === 0)).toBe(true);
@@ -248,7 +267,7 @@ describe("hostile input", () => {
 
 
   it("slows down anyone sending far more requests than a person would, without affecting others", async () => {
-    await mf.dispose(); await start(configured, 5);
+    await restart(configured, 5);
     hevyAccount([tuesday()]); const b = await connected(), other = new Browser();
     const statuses: number[] = []; for (let i = 0; i < 7; i++) statuses.push((await b.post("/sessions", ORIGIN, { event: "1", do: "save" })).status);
     expect(statuses.slice(-2)).toEqual([429, 429]); expect(statuses[0]).toBe(200);
@@ -294,7 +313,7 @@ describe("counting use", () => {
 
 describe("clean-up and page safety", () => {
   it("shows the contact email on the privacy page", async () => {
-    await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
+    await restart({ CONTACT_EMAIL: "hello@planner.test" });
     const { text } = await new Browser().send("/privacy");
     expect(text).toContain('To get in touch, email <a href="mailto:hello@planner.test"'); expect(text.indexOf("In short")).toBeLessThan(text.indexOf("What's stored"));
     // What the ICO says a notice has to cover, so an edit can't quietly drop one.
@@ -305,7 +324,7 @@ describe("clean-up and page safety", () => {
       const { text } = await new Browser().send(path);
       expect(text, path).toContain("<span>Beta</span>"); expect(text, path).toContain('<a href="https://github.com/danoreowong/workout-planner/issues">Send feedback</a>');
     }
-    await mf.dispose(); await start({ CONTACT_EMAIL: "hello@planner.test" });
+    await restart({ CONTACT_EMAIL: "hello@planner.test" });
     expect((await new Browser().send("/")).text).toContain('<a href="mailto:hello@planner.test?subject=Workout%20Planner%20feedback">Send feedback</a>');
   });
   it("removes expired sessions and accounts unused for a year", async () => {
@@ -666,7 +685,7 @@ describe("auto-sync", () => {
     expect((await counted()).filter(what => /sent|auto/.test(what))).toEqual(["sent", "auto_on", "auto_sent", "auto_off"]);
   });
   it("isn't offered until the webhook secret is set", async () => {
-    await mf.dispose(); const { INTERVALS_WEBHOOK_SECRET: _, ...rest } = configured; await start(rest);
+    const { INTERVALS_WEBHOOK_SECRET: _, ...rest } = configured; await restart(rest);
     hevyAccount([tuesday()]); const b = await matched();
     await b.post("/sessions", ORIGIN, (await preview(b)).form);
     expect((await b.send("/sessions")).text).not.toContain("Turn on auto-sync");
