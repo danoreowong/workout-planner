@@ -16,7 +16,13 @@ const HOLDS: Record<Kind, string[]> = {
 export const KINDS = Object.keys(HOLDS) as Kind[];
 
 /** What a match is saved under, so "Face pull" and "Face Pulls " are not asked about twice. */
-export const nameKey = (name: string) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/(?<=\p{L}{2})(?<!s)s$/u, "");
+export function nameKey(name: string): string {
+  const lower = name.toLowerCase();
+  // The first pair is the second for plain letters, and much cheaper to start up.
+  return ASCII.test(lower) ? lower.replace(/[^a-z0-9]+/g, " ").trim().replace(/(?<=[a-z]{2})(?<!s)s$/, "")
+    : lower.replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/(?<=\p{L}{2})(?<!s)s$/u, "");
+}
+const ASCII = /^[\x00-\x7f]*$/;
 export type Matches = ReadonlyMap<string, Match>;
 export const matchKey = (kind: Kind, key: string) => `${kind}:${key}`;
 

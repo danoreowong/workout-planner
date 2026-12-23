@@ -1,4 +1,4 @@
-import { EXAMPLE, INSTRUCTIONS, LINES } from "../src/guide";
+import { EXAMPLE, EXAMPLE_LB, INSTRUCTIONS, LINES } from "../src/guide";
 import { describe, expect, it } from "vitest";
 import { changeLines, readPlan, type PlannedSet } from "../src/plan";
 import { type Match } from "../src/match";
@@ -57,7 +57,7 @@ describe("lines it won't guess", () => {
     ["Assisted pull-up -20 kg 3×8", "one weight"], ["Squat 20 kg per side 3×5", "per side"], ["Squat 3×5 @ 20 kg/side", "per side"],
     ["Squat 3×5, add 2.5 kg next time", "next to the sets"], ["Squat 1×5, 112.5 kg 2×3", "Only some"], ["Squat 3×5 60 kg 3×3 80 kg", "Only some"],
     ["Squat 100 kg 3×5 @ 90 kg", "two weights"], ["Farmer carry 24 kg 3×20m", "metres or minutes"], ["Squat 3×5 wu bar×10", "warm-ups"],
-    ["Squat 1000 kg 3×5", "too heavy"], ["Squat 5/3/1", "no sets"], ["Foam roll 5 min", "no sets"],
+    ["Squat 1000 kg 3×5", "too heavy"], ["Squat 5/3/1", "no sets"], ["Plank 2 min", "no sets"],
     ["Squat 100 kh 3×5", "“100 kh” isn't a weight"], ["Squat 3×5 @ 100 kh", "“100 kh” isn't a weight"], ["Squat 3×5 100k", "“100k” isn't a weight"], ["Squat 100 k 3×5", "“100 k” isn't a weight"], ["Squat 100.5.5 kg 3×5", "isn't a weight"], ["Squat 100 kg 3xx5", "no sets"], ["Squat 100 kg 33×5", "33 sets"], ["3×5", "no exercise name"],
   ])("%s", (line, reason) => {
     const plan = readPlan(`- ${line}`);
@@ -129,7 +129,8 @@ describe("building the Hevy routine", () => {
 
 describe("instructions for an AI assistant", () => {
   it("only teach what the reader understands", () => {
-    const plan = readPlan(EXAMPLE);
+    const plan = readPlan(EXAMPLE), pounds = readPlan(EXAMPLE_LB);
+    expect(pounds.problems).toEqual([]); expect(pounds.exercises.map(({ name, sets }) => [name, sets.length])).toEqual(plan.exercises.map(({ name, sets }) => [name, sets.length]));
     expect(plan.problems).toEqual([]);
     expect(plan.notes).toEqual(["Keep 2 reps in reserve on everything."]);
     expect(plan.exercises.map(e => [e.name, e.sets.filter(s => s.type === "normal").length, e.restSeconds])).toEqual([
@@ -157,5 +158,37 @@ describe("changing lines in place", () => {
     const text = "- Squat 60 kg 3×5\nRow 40 kg 3×8", [problem] = readPlan(text).problems;
     expect(readPlan(changeLines(text, [{ at: problem.at, line: problem.line + ", slow" }])).exercises.map(e => e.name)).toEqual(["Squat", "Row"]);
     expect(changeLines("", [{ at: null, line: "Squat 60 kg 3×5" }])).toBe("- Squat 60 kg 3×5");
+  });
+
+  it("reads # as pounds, and never drops a weight given in plates", () => {
+    expect(readPlan("- OHP 95# 3x5, wu 45#x5").exercises[0]).toMatchObject({ name: "OHP", unit: "lb", sets: [{ type: "warmup", weightKg: 20.412 }, { weightKg: 43.091, reps: 5 }, {}, {}] });
+    expect(readPlan("- Leg press 2.5 plates 3x10")).toMatchObject({ exercises: [], problems: [{ reason: expect.stringContaining("instead of plates") }] });
+    expect(readPlan("- Front raise 45 lb plate 3x10").exercises[0]).toMatchObject({ unit: "lb" });
+  });
+
+  it("keeps a percentage as a note, and reads minutes and seconds as one time", () => {
+    for (const [line, note] of [["Squat @70% 3x5", "70%"], ["Squat 70-75% 1RM 3x5", "70-75% 1RM"], ["Squat 70% of max 3x5", "70% of max"], ["Squat 100 kg (80%) 3x5", "80%"]])
+      expect(readPlan(`- ${line}`).exercises[0], line).toMatchObject({ name: "Squat", notes: note, sets: [{ reps: 5 }, {}, {}] });
+    expect(readPlan("- Plank 3x1:30").exercises[0]).toMatchObject({ notes: "", sets: [{ seconds: 90, reps: null }, {}, {}] });
+  });
+  it("tells a word ending in x from a multiplication", () => {
+    expect(readPlan("- Squat off box 3x5").exercises[0]).toMatchObject({ name: "Squat off box", sets: [{ reps: 5 }, {}, {}] });
+    for (const line of ["Squat 100kgx5x3", "Squat 100 kg x 5 x 3"]) expect(readPlan(`- ${line}`), line).toMatchObject({ exercises: [], problems: [{}] });
+  });
+  it("keeps cardio and mobility around the lifting as notes, but asks about anything that could be an exercise", () => {
+    const { notes, problems, exercises } = readPlan("- 10 min bike warm up\n- Squat 60 kg 3×5\n- Run 5 km easy\n- Plank 2 min\n- Farmer walk 40 m\n- Warm-up squat 60 kg, 5 reps");
+    expect(exercises.map(({ name }) => name)).toEqual(["Squat"]);
+    expect(problems.map(({ line }) => line)).toEqual(["Plank 2 min", "Farmer walk 40 m", "Warm-up squat 60 kg, 5 reps"]);
+    expect(notes).toEqual(expect.arrayContaining(["10 min bike warm up", "Run 5 km easy"]));
+  });
+
+  it("reads any text quickly, because one slow session could use up a whole run", () => {
+    const lines = ["- rest wu 3x5 " + " \t".repeat(190) + "3x5", "- Squat" + " ".repeat(380) + "60 kg 3x5", "- " + "3x5;".repeat(95), "- " + "@ 1,".repeat(95), "1–1 ".repeat(99), "- " + "60 kg ".repeat(65) + "rest 90s"];
+    for (const line of lines) {
+      const text = Array(100).fill(line).join("\n"), started = performance.now();
+      readPlan(text);
+      expect(performance.now() - started, JSON.stringify(line.slice(0, 30))).toBeLessThan(400);
+    }
+    expect(readPlan("- Squat   60  kg   3 × 5").exercises[0]).toMatchObject({ name: "Squat", line: "Squat   60  kg   3 × 5" });
   });
 });

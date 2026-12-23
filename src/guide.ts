@@ -9,6 +9,15 @@ export const EXAMPLE = `Keep 2 reps in reserve on everything.
 - Pull-ups 3×6
 - Plank 3×45s`;
 
+/** The same for people who lift in pounds. */
+export const EXAMPLE_LB = `Keep 2 reps in reserve on everything.
+
+- Squat 225 lb 3×5, wu 95×10, 155×5, rest 3 min
+- Romanian deadlift 175 lb 3×8–10
+- Bulgarian split squat 25 lb 2×8 per leg
+- Pull-ups 3×6
+- Plank 3×45s`;
+
 export const LINES = {
   weight: "- Squat 100 kg 3×5",
   range: "- Lat pulldown 40 kg 3×8–10",

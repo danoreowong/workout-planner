@@ -1,4 +1,4 @@
-import { canHold, kindOf, matchFor, matchKey, nameKey, suggest, unmatched, type Match, type Matches, type Template } from "./match";
+import { canHold, kindOf, matchFor, matchKey, nameKey, suggest, type Match, type Matches, type Template } from "./match";
 import { changeLines, readPlan, type PlannedExercise } from "./plan";
 import { prepare, surprisesIn, type Prepared } from "./session";
 import { exercises, type PlannedSession, type Recent } from "./sources";
@@ -42,20 +42,22 @@ export async function readChanges(form: URLSearchParams, text: string, matches: 
 
 /** `open` is the line someone wants to change, or "new" to add one. Names nobody has matched yet are filled in when Hevy's list is clear about them, and asked about when it isn't. */
 export async function openEditor(session: PlannedSession, saved: Matches, recent: Recent, templates: () => Promise<Template[]>, open: string | null): Promise<Editor> {
-  const plan = readPlan(session.description), missing = unmatched(plan.exercises, saved);
-  const list = missing.length || (open && open !== "new") ? await templates() : [];
+  const plan = readPlan(session.description), asked = plan.exercises.filter(exercise => !matchFor(exercise, saved) || open === String(exercise.at));
+  const list = asked.length ? await templates() : [];
+  // All in one go: reading Hevy's 500 or so names is the slow part.
+  const found = new Map(asked.length ? suggest(asked.map(exercise => ({ name: exercise.name, kind: kindOf(exercise) })), list, recent).map((suggestion, i) => [asked[i], suggestion]) : []);
   const matches = new Map(saved), assumed: Match[] = [];
-  if (missing.length) suggest(missing, list, recent).forEach(({ options: [best], sure }, i) => {
-    if (!sure) return;
-    const { name, kind } = missing[i], key = nameKey(name), match = { key, kind, templateId: best.id, title: best.title };
+  for (const [exercise, { options: [best], sure }] of found) {
+    if (!sure || matchFor(exercise, matches)) continue;
+    const kind = kindOf(exercise), key = nameKey(exercise.name), match = { key, kind, templateId: best.id, title: best.title };
     matches.set(matchKey(kind, key), match); assumed.push(match);
-  });
-  const prepared = await prepare(session, matches);
+  }
+  const prepared = await prepare(session, matches, plan);
   const warnings = surprisesIn(plan, matches, recent);
   const rows: Row[] = [
     ...plan.exercises.map(exercise => {
       const match = matchFor(exercise, matches), isOpen = !match || open === String(exercise.at);
-      const options = isOpen ? suggest([{ name: exercise.name, kind: kindOf(exercise) }], list, recent)[0].options : [];
+      const options = isOpen && found.get(exercise)?.options || [];
       const now = match && !options.some(({ id }) => id === match.templateId) ? list.filter(({ id }) => id === match.templateId) : [];
       return { at: exercise.at, line: exercise.line, exercise, problem: null, match, last: warnings.find(warning => warning.exercise === exercise)?.last ?? null, open: isOpen, options: [...now, ...options] };
     }),

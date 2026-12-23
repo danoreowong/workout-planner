@@ -5,7 +5,7 @@ export const styles = (fontPath: string) => `@font-face{font-family:"Familjen Gr
 *{box-sizing:border-box}
 body{margin:0;background:var(--ground);color:var(--ink);font:1.125rem/1.5 "Familjen Grotesk",system-ui,sans-serif}
 header,main,footer{max-width:66rem;margin-inline:auto;padding-inline:var(--gutter)}
-header{padding-top:1.25rem;display:flex;justify-content:space-between;align-items:center;gap:1rem}
+header{padding-top:1.25rem;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem}
 .brand{display:inline-flex;align-items:center;gap:.65rem;color:inherit;text-decoration:none;font-weight:600}
 .brand img{display:block}
 main{padding-block:3rem 4rem}
@@ -68,6 +68,7 @@ form+p{margin-top:1rem}
 .rows>li{margin:0;padding:.75rem 0;border-bottom:1px solid var(--line)}
 .row-item{display:flex;justify-content:space-between;gap:1rem;align-items:start}
 .rows fieldset{margin:0}
+[id^=line-],#add,#result{scroll-margin-top:1rem}
 .hint{color:var(--soft);font-size:.9375rem;margin:.25rem 0 1rem}
 button.link{background:none;border:0;padding:.25rem 0;min-height:2.75rem;color:inherit;font-weight:400;text-decoration:underline;text-underline-offset:.2em}
 .row-item .link{margin-top:-.5rem}
@@ -79,7 +80,7 @@ button.link{background:none;border:0;padding:.25rem 0;min-height:2.75rem;color:i
 .week b+span{margin-left:.5rem}
 .routine-notes{color:var(--soft)}
 .saved{list-style:none;padding:0}
-.saved li{display:flex;justify-content:space-between;align-items:center;gap:1rem}
+.saved li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem}
 .saved button{padding:.25rem .7rem}
 summary{cursor:pointer;padding:.5rem 0}
 details{margin-top:.75rem}

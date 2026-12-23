@@ -16,10 +16,10 @@ const hevyTokens = (user = "hevy-user-1") => Response.json({ access_token: "hevy
 const icuTokens = (scope = "CALENDAR:READ") => Response.json({ access_token: "icu-access", token_type: "Bearer", scope, athlete: { id: "2049151", name: "Jane" } });
 const standard = (call: Call) => call.url === "https://hevy.com/api/token" ? hevyTokens() : call.url === "https://intervals.icu/api/oauth/token" ? icuTokens() : new Response(null, { status: 200 });
 
-async function start(bindings: Record<string, string> = configured) {
+async function start(bindings: Record<string, string> = configured, limit = 10_000) {
   mf = new Miniflare(convertV4MiniflareOptions({
     modules: true, scriptPath: "dist/index.js", compatibilityDate: "2026-12-08",
-    bindings: { APP_ORIGIN: ORIGIN, ...bindings }, d1Databases: ["DB"],
+    bindings: { APP_ORIGIN: ORIGIN, ...bindings }, d1Databases: ["DB"], ratelimits: { LIMITER: { namespace_id: "1", simple: { limit, period: 60 } } },
     outboundService: async (request: any) => {
       const call = { method: request.method, url: request.url, body: await request.text(), auth: request.headers.get("Authorization") };
       calls.push(call);
@@ -35,12 +35,13 @@ afterEach(() => mf.dispose());
 
 class Browser {
   cookies = new Map<string, string>();
+  constructor(readonly cf = { country: "GB", timezone: "Europe/London" }) {}
   async send(path: string, init: { method?: string; origin?: string; form?: Record<string, string | string[]> } = {}) {
     const headers: Record<string, string> = { Cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") };
     if (init.origin) headers.Origin = init.origin;
     const body = init.form && new URLSearchParams(Object.entries(init.form).flatMap(([name, value]) => [value].flat().map(v => [name, v]))).toString();
     if (body !== undefined) headers["Content-Type"] = "application/x-www-form-urlencoded";
-    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, body, redirect: "manual" });
+    const response = await mf.dispatchFetch(ORIGIN + path, { method: init.method ?? "GET", headers, body, redirect: "manual", cf: this.cf } as any);
     for (const line of response.headers.getSetCookie()) {
       const [, name, value] = line.match(/^([^=]+)=([^;]*)/)!;
       if (line.includes("Max-Age=0")) this.cookies.delete(name); else this.cookies.set(name, value);
@@ -177,6 +178,16 @@ describe("account controls", () => {
     await b.post("/sign-out");
     expect((await copy.send("/")).text).not.toContain("/sign-out");
   });
+  it("leaves nothing behind in any table when an account is deleted", async () => {
+    hevyAccount([tuesday(), friday]); const b = await matched(), db = await mf.getD1Database("DB");
+    await b.post("/sessions", ORIGIN, (await preview(b)).form); await b.post("/auto-sync", ORIGIN, { on: "1" });
+    await db.batch(["INSERT INTO done SELECT id, '9', '2027-01-01' FROM users", "INSERT INTO edits SELECT id, '9', '2027-01-01', 'x', 'x' FROM users"].map(sql => db.prepare(sql)));
+    const tables = (await rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite%' AND name NOT LIKE '_cf%'")).map(({ name }) => name as string);
+    const counts = async () => Object.fromEntries(await Promise.all(tables.map(async name => [name, (await rows(`SELECT count(*) AS n FROM ${name}`))[0].n])));
+    expect(Object.values(await counts()).every(n => Number(n) > 0)).toBe(true);
+    await b.post("/account/delete");
+    expect(Object.values(await counts()).every(n => n === 0)).toBe(true);
+  });
   it("deletes everything, and only for that person", async () => {
     const a = new Browser(), other = new Browser();
     await a.connect("hevy"); await a.connect("intervals");
@@ -185,6 +196,59 @@ describe("account controls", () => {
     expect(await rows("SELECT hevy_user_id FROM users")).toEqual([{ hevy_user_id: "hevy-user-2" }]);
     expect(await rows("SELECT * FROM connections")).toHaveLength(1);
     expect(await rows("SELECT * FROM sessions")).toHaveLength(1);
+  });
+});
+
+describe("hostile input", () => {
+  const BAD = `"><img src=x onerror=1>'`, escaped = (page: string) => { expect(page).not.toContain("<img src=x"); return page; };
+
+  it("never puts text from a calendar, Hevy or a form on a page unescaped", async () => {
+    const lines = `- Squat ${BAD} 100 kg 3×5, tight ${BAD}\n- ${BAD} 20 kg 3×5\n- Row 60 3×5 ${BAD}\n- Pull-ups 3×8`;
+    const hevy = hevyAccount([gym(lines, { name: BAD }), gym(lines, { id: 2, name: `B ${BAD}`, start_date_local: "2027-01-06T00:00:00" })], { limit: 1 });
+    const templates = [...TEMPLATES, { id: "CUSTOM01", title: `Squat ${BAD}`, type: "weight_reps" }], account = reply;
+    reply = call => new URL(call.url).pathname === "/v1/exercise_templates" ? Response.json({ page: 1, page_count: 1, exercise_templates: templates }) : account(call);
+    hevy.routines.push({ id: "theirs", title: `Mine ${BAD}`, folder_id: null, created_at: "2026-12-01T00:00:00Z", exercises: [] });
+    const b = await matched(), db = await mf.getD1Database("DB");
+    await db.prepare("INSERT INTO matches SELECT id, ?, 'weight', 'CUSTOM01', ?, 0 FROM users").bind(`x ${BAD}`, `Squat ${BAD}`).run();
+    for (const path of ["/sessions", "/sessions?event=2", `/sessions?event=${encodeURIComponent(BAD)}&notice=${encodeURIComponent(BAD)}`, "/settings", "/try", `/try/sent?notice=${encodeURIComponent(BAD)}`, `/${encodeURIComponent(BAD)}`]) escaped((await b.send(path)).text);
+    const page = (await b.send("/sessions?event=1")).text, form = fields(page);
+    expect(page).toContain("onerror"); // The text is there, as text.
+    const attempts: Record<string, string>[] = [{ change: "0" }, { change: "new" }, { do: "save", at: "0", line: `Squat ${BAD} 90 kg 3×5`, pick: BAD, other: BAD }, { do: BAD, change: BAD }, { do: "send", hash: BAD }, { do: "send", routine: BAD }];
+    for (const more of attempts) escaped((await b.post("/sessions", ORIGIN, { ...form, ...more })).text);
+    const text = `- Squat 100 kg 3×5, ${BAD}\n- ${BAD} 3×5`;
+    escaped((await b.post("/try", ORIGIN, { text })).text);
+    escaped((await b.post("/try", ORIGIN, { text: `- Squat 100 kg 3×5, ${BAD}`, do: "send", hash: "" })).text);
+    escaped((await b.post("/demo", ORIGIN, { text: `${text}\n- Row 60 3×5 ${BAD}\n- ${"x".repeat(400)}${BAD}` })).text);
+
+    // The same once Hevy is full, once it's sent, and once something else is next.
+    hevy.events = [gym("- Squat 100 kg 3×5", { name: BAD }), gym(`- Squat 90 kg 3×5\n- ${"x".repeat(400)}${BAD}`, { id: 2, name: `B ${BAD}`, start_date_local: "2027-01-06T00:00:00" })];
+    const ready = (await preview(b)).form, full = escaped((await b.post("/sessions", ORIGIN, ready)).text);
+    expect(full).toContain('value="theirs"');
+    await b.post("/sessions", ORIGIN, { ...ready, routine: "theirs" });
+    const sent = escaped((await b.send("/sessions?event=1")).text), next = escaped((await b.send("/sessions?event=2")).text);
+    expect(sent).toContain("look for “"); expect(next).toContain("This replaces “"); expect(next).toContain("Not included");
+  });
+
+  it("only takes forms from this site, including the demo", async () => {
+    expect((await new Browser().post("/demo", "https://evil.test", { text: "- Squat 3×5" })).status).toBe(403);
+  });
+
+  it("slows down anyone sending far more requests than a person would, without affecting others", async () => {
+    await mf.dispose(); await start(configured, 5);
+    hevyAccount([tuesday()]); const b = await connected(), other = new Browser();
+    const statuses: number[] = []; for (let i = 0; i < 7; i++) statuses.push((await b.post("/sessions", ORIGIN, { event: "1", do: "cancel" })).status);
+    expect(statuses.slice(-2)).toEqual([429, 429]); expect(statuses[0]).toBe(200);
+    calls = []; expect((await b.post("/sessions", ORIGIN, { event: "1", do: "send" })).text).toContain("wait a minute"); expect(calls).toEqual([]);
+    expect((await b.send("/sessions")).status).toBe(200);
+    // Guessing sign-in codes would otherwise reach Hevy with this app's name on it.
+    const { state } = await other.begin("hevy"); for (let i = 0; i < 6; i++) { other.cookies.set("__Host-oauth-hevy", state); await other.send(`/auth/hevy/callback?code=guess&state=${state}`); }
+    expect(calls.filter(({ url }) => url === "https://hevy.com/api/token").length).toBeLessThanOrEqual(5);
+  });
+
+  it("ends the old session when someone signs in again", async () => {
+    const b = new Browser(); await b.connect("hevy"); const before = new Browser(); before.cookies = new Map(b.cookies);
+    await b.connect("hevy");
+    expect((await b.send("/settings")).status).toBe(200); expect((await before.send("/settings")).status).toBe(303);
   });
 });
 
@@ -289,7 +353,11 @@ describe("your gym sessions", () => {
       { name_key: "cossack squat", kind: "weight", template_id: "SQUAT001" }, { name_key: "pull up", kind: "reps", template_id: "PULLUP01" }, { name_key: "pull up", kind: "weight", template_id: "PULLUP02" }, { name_key: "squat", kind: "weight", template_id: "SQUAT001" },
     ]);
     calls = []; await b.send("/sessions"); expect(calls.some(call => call.url.includes("exercise_templates"))).toBe(false);
-    expect((await b.post("/matches/forget", ORIGIN, { key: "squat", kind: "weight" })).location).toBe("/sessions?notice=forgotten");
+    expect((await b.send("/sessions")).text).not.toContain("/matches/forget"); // Only in settings: there's nothing to do with it on the way to a session.
+    const settings = (await b.send("/settings")).text;
+    expect(settings).toContain("“squat” is <b>Squat (Barbell)</b>"); expect(settings).toContain("“pull up” no weight is <b>Pull Up</b>"); expect(settings).toContain("“pull up” with weight is <b>Pull Up (Weighted)</b>");
+    expect((await b.post("/matches/forget", ORIGIN, { key: "squat", kind: "weight" })).location).toBe("/settings?notice=forgotten");
+    expect((await b.send("/settings?notice=forgotten")).text).not.toContain("“squat”");
     await b.post("/account/delete"); expect(await rows("SELECT * FROM matches")).toEqual([]);
   });
   it("only saves real exercises that fit the sets", async () => {
@@ -349,6 +417,16 @@ describe("renewing the Hevy token", () => {
     serve([gym("- Squat 60 kg 3×5")]);
     const working = reply;
     reply = call => call.url === "https://hevy.com/api/token" ? Response.json({ error: "invalid_grant" }, { status: 400 }) : working(call);
+    expect((await b.send("/sessions")).text).toContain("Connect Hevy again");
+    expect(await rows("SELECT provider FROM connections")).toEqual([{ provider: "intervals" }]); // The dead tokens go straight away.
+    expect((await b.send("/sessions")).text).toContain("Connect Hevy again");
+    const db = await mf.getD1Database("DB"), clean = async (days: number) => { await db.prepare("UPDATE users SET last_seen_at = ?").bind(Date.now() - days * 86_400_000).run(); await (await mf.getWorker()).scheduled({ cron: "17 3 * * *" }); };
+    await clean(29); expect(await rows("SELECT * FROM users")).toHaveLength(1);
+    await clean(31); expect(await rows("SELECT * FROM users")).toHaveLength(0);
+  });
+  it("keeps the tokens when Hevy's answer doesn't say access has ended", async () => {
+    const b = await connected(); await expire(); serve([gym("- Squat 60 kg 3×5")]);
+    const working = reply; reply = call => call.url === "https://hevy.com/api/token" ? new Response("Bad request", { status: 400 }) : working(call);
     expect((await b.send("/sessions")).text).toContain("Connect Hevy again");
     expect(await rows("SELECT * FROM connections")).toHaveLength(2);
   });
@@ -548,6 +626,66 @@ describe("auto-sync", () => {
     await b.post("/sessions", ORIGIN, (await preview(b)).form);
     expect((await b.send("/sessions")).text).not.toContain("Turn on auto-sync");
     expect((await fromIntervals({}, "")).status).toBe(401);
+  });
+  it("gives Hevy a few minutes after a workout before putting the next session in", async () => {
+    const { hevy, b } = await auto(), saved = Date.now();
+    hevy.workouts = [{ ...done("routine-1"), created_at: new Date(saved).toISOString() }];
+    await fromHevy(); for (let i = 0; i < 100 && ((await state()).busy_until !== null || (await state()).due_at < saved + 60_000); i++) await new Promise(r => setTimeout(r, 10));
+    expect(hevy.writes).toEqual([]);
+    const { due_at, attempts, held } = await state(); expect(due_at).toBe(saved + 180_000); expect([attempts, held]).toEqual([0, null]);
+    const page = (await b.send("/sessions")).text; expect(page).toContain("<strong>Strength A</strong> is done"); expect(page).toContain("A sync is waiting to run");
+    await tick(); expect(hevy.writes).toEqual([]); // Not due yet.
+    // Hevy saves what was lifted back to the routine. After that, the next session takes its place.
+    hevy.routines[0].exercises[0].notes = "changed by Hevy";
+    hevy.workouts = [{ ...done("routine-1"), created_at: new Date(saved - 200_000).toISOString() }];
+    await (await mf.getD1Database("DB")).prepare("UPDATE sync SET due_at = 1").run(); await tick();
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]); expect(hevy.routines[0].title).toContain("Strength B");
+  });
+  it("doesn't make someone wait who asks for a sync, or for a workout that had nothing to do with it", async () => {
+    const { hevy, b } = await auto(), now = new Date().toISOString();
+    hevy.workouts = [{ ...done("another-routine"), created_at: now }]; hevy.events = [tuesday("- Squat 105 kg 3×5"), friday];
+    await fromIntervals(); await settled(); expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+    hevy.workouts = [{ ...done("routine-1"), created_at: now }];
+    await b.post("/sync"); expect(hevy.writes).toHaveLength(2); expect(hevy.routines[0].title).toContain("Strength B");
+  });
+  it("follows someone who travels, and starts their day at 3am like auto-sync does", async () => {
+    const { b } = await auto(), zone = async () => (await rows("SELECT time_zone FROM sync"))[0].time_zone;
+    expect(await zone()).toBe("Europe/London");
+    const abroad = new Browser({ country: "JP", timezone: "Asia/Tokyo" }); abroad.cookies = b.cookies; calls = [];
+    await abroad.send("/sessions"); expect(await zone()).toBe("Asia/Tokyo");
+    const asked = new URL(calls.find(({ url }) => url.includes("/events"))!.url).searchParams.get("oldest");
+    expect(asked).toBe(new Date(Date.now() + (9 - 3) * 3_600_000).toISOString().slice(0, 10)); // Japan is 9 hours ahead all year.
+    const unknown = new Browser({ country: "GB", timezone: "Not/A zone" }); unknown.cookies = b.cookies;
+    await unknown.send("/sessions"); expect(await zone()).toBe("Asia/Tokyo");
+  });
+  it("isn't held up by someone whose sync keeps failing, and gives up on a sync that never gets to finish", async () => {
+    const { hevy } = await auto(), db = await mf.getD1Database("DB"), me = (await rows("SELECT id FROM users"))[0].id;
+    // Two people whose last try was cut off partway, due before everyone else.
+    for (const id of ["stuck-1", "stuck-2"]) await db.batch([db.prepare("INSERT INTO users VALUES (?1, ?1, 0, ?2)").bind(id, Date.now()), db.prepare("INSERT INTO sync (user_id, auto, time_zone, due_at, busy_until, attempts, synced_day) VALUES (?, 1, 'UTC', 1, 2, 3, '2099-01-01')").bind(id)]);
+    const third = (await rows("SELECT * FROM sync WHERE user_id = 'stuck-1'"))[0]; expect(third.attempts).toBe(3);
+    hevy.events = [tuesday("- Squat 105 kg 3×5"), friday];
+    await db.prepare("UPDATE sync SET due_at = ? WHERE user_id = ?").bind(Date.now() - 1, me).run();
+    await tick();
+    expect(hevy.writes).toEqual(["PUT /v1/routines/routine-1"]);
+    await db.prepare("UPDATE sync SET due_at = 1, busy_until = 2, attempts = 8 WHERE user_id = ?").bind(me).run(); await db.prepare("DELETE FROM users WHERE id != ?").bind(me).run(); calls = [];
+    await tick();
+    expect(await state()).toMatchObject({ held: "failed", due_at: null, attempts: 0 }); expect(calls).toEqual([]);
+  });
+  it("asks each service for each thing once, so pages stay inside the free plan's processing time", async () => {
+    const { hevy, b } = await auto(), asked = () => { const list = calls.map(({ method, url }) => `${method} ${new URL(url).pathname}`).sort(); calls = []; return list; };
+    const reads = ["GET /api/v1/athlete/0/events", "GET /v1/routines/routine-1", "GET /v1/workouts"];
+    await b.send("/sessions");
+    expect(asked()).toEqual(reads);
+    hevy.events = [tuesday("- Squat 105 kg 3×5"), friday];
+    await fromIntervals(); await settled();
+    const wrote = [...reads, reads[1], "PUT /v1/routines/routine-1"].sort(); // Read back after writing, to know what Hevy kept.
+    expect(asked()).toEqual(wrote);
+    hevy.events = [tuesday("- Squat 90 kg 3×5"), friday];
+    const { form } = await preview(b); asked();
+    expect((await b.post("/sessions", ORIGIN, form)).location).toContain("notice=sent");
+    // Sending also looks again just before writing, and leaves auto-sync nothing to do.
+    expect(asked()).toEqual([...wrote, reads[1]].sort());
+    expect(await state()).toMatchObject({ held: null, due_at: null });
   });
   it("updates the routine when the calendar changes, and writes nothing when the session is the same", async () => {
     const { hevy } = await auto();
@@ -784,6 +922,12 @@ describe("the demo", () => {
     expect(next).toMatch(/<h3>Strength B – /); expect(next).toContain("Dumbbell Row"); expect(next).not.toContain("you'd choose what"); expect(next).toContain("Start again");
     expect(calls).toEqual([]); expect(await rows("SELECT id FROM users UNION ALL SELECT user_id FROM matches")).toEqual([]);
   });
+  it("uses pounds in the US, in the demo and the example", async () => {
+    hevyAccount([]); const b = new Browser({ country: "US", timezone: "America/Chicago" }), page = (await b.send("/demo")).text;
+    expect(page).toContain("3 sets of 5 at 225 lb"); expect(page).toContain("delete a “lb”"); expect(page).not.toMatch(/\d kg/);
+    expect((await b.post("/demo", ORIGIN, { done: "1" })).text).toContain("2 sets of 3 at 275 lb");
+    await b.connect("hevy"); const example = (await b.send("/try")).text; expect(example).toContain("Romanian deadlift 175 lb"); expect(example).not.toMatch(/\d kg/);
+  });
   it("reads what's typed, points out problems and escapes it", async () => {
     const page = (await new Browser().post("/demo", ORIGIN, { text: "- Bench 60 3×5\n- Zercher <b>thing</b> 40 kg 3×5\n- RDL 80 kg 3×8" })).text;
     expect(page).toContain("Not included until you fix it above"); expect(page).toContain("Romanian Deadlift (Barbell)");
@@ -794,6 +938,16 @@ describe("the demo", () => {
 
 describe("putting something right before it's sent", () => {
   const row = (at: number | "new", line: string, pick = "", other = "") => ({ at: String(at), line, pick, other });
+  it("opens the page where the answer is: at the line being changed, or at the message", async () => {
+    hevyAccount([tuesday("- Squat 100 kg 3×5\n- Zercher carry 40 kg 3×5")]); const b = await matched(), { page, form } = await preview(b);
+    const to = page.match(/name="change" value="0" formaction="\/sessions#([\w-]+)"/)![1];
+    expect((await b.post("/sessions", ORIGIN, { ...form, change: "0" })).text).toContain(`id="${to}"`);
+    expect(page).toContain('<form method="post" action="/sessions">');
+    const asked = (await b.post("/sessions", ORIGIN, form)).text, link = asked.match(/class="notice"[^\n]*href="#([\w-]+)">Go to it/)![1];
+    expect(asked.indexOf(`id="${link}"`)).toBeGreaterThan(-1); expect(asked.slice(asked.indexOf(`id="${link}"`))).toMatch(/^[^]{0,60}What is “Zercher carry”/);
+    const ids = [...asked.matchAll(/ id="([^"]+)"/g)].map(m => m[1]); expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("changes sets and weights for Hevy only, shows the result first, then sends it", async () => {
     const hevy = hevyAccount([tuesday(), friday]), b = await matched(), { form } = await preview(b), { do: _, ...seen } = form;
     const open = (await b.post("/sessions", ORIGIN, { ...seen, change: "0" })).text;

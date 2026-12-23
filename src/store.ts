@@ -4,7 +4,7 @@ import { AccessEnded, ProviderError, refreshHevy, type Grant, type Provider } fr
 
 const DAY = 86_400_000;
 export const SESSION_DAYS = 30;
-const INACTIVE_DAYS = 365;
+const INACTIVE_DAYS = 365, ENDED_DAYS = 30;
 
 export type User = { id: string; connected: Provider[] };
 const context = (userId: string, provider: Provider, field: "access" | "refresh") => `${userId}:${provider}:${field}`;
@@ -54,11 +54,14 @@ export async function accessToken(env: Env, userId: string, provider: Provider):
 
 const RENEW_BEFORE = 60_000, RENEWAL_TIME = 20_000, WAIT = 500;
 
-/** A token that works now. Hevy's last an hour, and each refresh token works once, so only one request at a time may renew it. */
-export async function currentToken(env: Env, userId: string, provider: Provider): Promise<string> {
+export type TokenRow = { access_token: string; refresh_token: string | null; expires_at: number | null; refreshing_until: number | null };
+
+/** A token that works now. Hevy's last an hour, and each refresh token works once, so only one request at a time may renew it. `known` saves reading the row again. */
+export async function currentToken(env: Env, userId: string, provider: Provider, known?: TokenRow): Promise<string> {
   for (let waited = 0; waited < RENEWAL_TIME / 2; waited += WAIT) {
-    const row = await env.DB.prepare("SELECT access_token, refresh_token, expires_at, refreshing_until FROM connections WHERE user_id = ? AND provider = ?")
-      .bind(userId, provider).first<{ access_token: string; refresh_token: string | null; expires_at: number | null; refreshing_until: number | null }>();
+    const row = known ?? await env.DB.prepare("SELECT access_token, refresh_token, expires_at, refreshing_until FROM connections WHERE user_id = ? AND provider = ?")
+      .bind(userId, provider).first<TokenRow>();
+    known = undefined;
     if (!row) throw new AccessEnded(provider);
     const now = Date.now();
     if (row.expires_at === null || row.expires_at > now + RENEW_BEFORE) return open(env.TOKEN_KEY, row.access_token, context(userId, provider, "access"));
@@ -75,7 +78,11 @@ export async function currentToken(env: Env, userId: string, provider: Provider)
 }
 
 async function renew(env: Env, userId: string, sealed: string): Promise<string> {
-  const grant = await refreshHevy(env, await open(env.TOKEN_KEY, sealed, context(userId, "hevy", "refresh")));
+  const grant = await refreshHevy(env, await open(env.TOKEN_KEY, sealed, context(userId, "hevy", "refresh"))).catch(async error => {
+    // Access was ended in Hevy. The rest is kept for a while, in case they connect again.
+    if (error instanceof AccessEnded && error.refused) await env.DB.prepare("DELETE FROM connections WHERE user_id = ? AND provider = 'hevy' AND refresh_token = ?").bind(userId, sealed).run();
+    throw error;
+  });
   const access = await seal(env.TOKEN_KEY, grant.accessToken, context(userId, "hevy", "access"));
   const refresh = await seal(env.TOKEN_KEY, grant.refreshToken!, context(userId, "hevy", "refresh"));
   // Saved before use. The last condition leaves a newer sign-in alone.
@@ -85,16 +92,13 @@ async function renew(env: Env, userId: string, sealed: string): Promise<string> 
   return grant.accessToken;
 }
 
-export async function readMatches(env: Env, userId: string): Promise<Matches> {
-  const { results } = await env.DB.prepare("SELECT name_key, kind, template_id, title FROM matches WHERE user_id = ? ORDER BY name_key, kind")
-    .bind(userId).all<{ name_key: string; kind: Kind; template_id: string; title: string }>();
-  return new Map(results.map(row => [matchKey(row.kind, row.name_key), { key: row.name_key, kind: row.kind, templateId: row.template_id, title: row.title }]));
-}
+export type MatchRow = { name_key: string; kind: Kind; template_id: string; title: string };
+export const toMatches = (rows: MatchRow[]): Matches =>
+  new Map(rows.map(row => [matchKey(row.kind, row.name_key), { key: row.name_key, kind: row.kind, templateId: row.template_id, title: row.title }]));
 
-export async function readEdits(env: Env, userId: string): Promise<Map<string, { sourceHash: string; text: string }>> {
-  const { results } = await env.DB.prepare("SELECT event_id, source_hash, text FROM edits WHERE user_id = ?").bind(userId).all<{ event_id: string; source_hash: string; text: string }>();
-  return new Map(results.map(row => [row.event_id, { sourceHash: row.source_hash, text: row.text }]));
-}
+export type EditRow = { event_id: string; source_hash: string; text: string };
+export type Edits = ReadonlyMap<string, { sourceHash: string; text: string }>;
+export const toEdits = (rows: EditRow[]): Edits => new Map(rows.map(row => [row.event_id, { sourceHash: row.source_hash, text: row.text }]));
 
 /** Keeps the person's own version of a session, or drops it when it says the same as the calendar again. */
 export async function saveEdit(env: Env, userId: string, { id, date }: { id: string; date: string }, source: string, text: string): Promise<void> {
@@ -124,7 +128,7 @@ export async function cleanUp(env: Env): Promise<{ sessions: number; users: numb
   const now = Date.now();
   const [sessions, users] = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
-    env.DB.prepare("DELETE FROM users WHERE last_seen_at < ? RETURNING id").bind(now - INACTIVE_DAYS * DAY),
+    env.DB.prepare("DELETE FROM users WHERE last_seen_at < ?1 OR (last_seen_at < ?2 AND id NOT IN (SELECT user_id FROM connections WHERE provider = 'hevy')) RETURNING id").bind(now - INACTIVE_DAYS * DAY, now - ENDED_DAYS * DAY),
     ...["done", "edits"].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE event_date < ?`).bind(new Date(now - 30 * DAY).toISOString().slice(0, 10))),
   ]);
   return { sessions: sessions.meta.changes, users: users.results.length };

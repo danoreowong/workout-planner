@@ -3,7 +3,7 @@ import { callJson, ProviderError } from "./providers";
 import type { Session } from "./routine";
 
 export const HEVY = "https://api.hevyapp.com/v1";
-const TEMPLATE_PAGES = 12, RECENT_PAGES = [1, 2];
+const TEMPLATE_PAGES = 12;
 export const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => item && typeof item === "object") : [];
 export type Page = Record<string, unknown>;
 
@@ -20,13 +20,12 @@ export async function exercises(token: string): Promise<Template[]> {
 /** The heaviest set and most reps the last time each exercise was done. */
 export type Recent = Map<string, { kg: number; reps: number }>;
 
-export type LoggedWorkout = { routineId: string | null; startedAt: number };
+export type LoggedWorkout = { routineId: string | null; startedAt: number; savedAt: number };
 
-/** The last 20 workouts, newest first. A failed page only means fewer suggestions, warnings and ticks. */
+/** The last 10 workouts, newest first. Without them there are only fewer suggestions, warnings and ticks. */
 export async function recentWork(token: string): Promise<{ recent: Recent; workouts: LoggedWorkout[] }> {
-  const pages = await Promise.allSettled(RECENT_PAGES.map(page => callJson("hevy", `${HEVY}/workouts?page=${page}&pageSize=10`, token)));
+  const logged = await callJson("hevy", `${HEVY}/workouts?page=1&pageSize=10`, token).then(page => list((page as Page).workouts), () => []);
   const recent: Recent = new Map();
-  const logged = pages.flatMap(page => page.status === "fulfilled" ? list((page.value as Page).workouts) : []);
   for (const exercise of logged.flatMap(workout => list(workout.exercises))) {
     const id = exercise.exercise_template_id, sets = list(exercise.sets).filter(set => set.type !== "warmup");
     if (typeof id !== "string") continue;
@@ -34,7 +33,8 @@ export async function recentWork(token: string): Promise<{ recent: Recent; worko
     const known = recent.get(id);
     if (!known || !(known.kg || known.reps)) recent.set(id, { kg: Math.max(0, ...sets.map(set => Number(set.weight_kg) || 0)), reps: Math.max(0, ...sets.map(set => Number(set.reps) || 0)) });
   }
-  return { recent, workouts: logged.map(({ routine_id, start_time }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: Date.parse(String(start_time)) || 0 })) };
+  const at = (time: unknown) => Date.parse(String(time)) || 0;
+  return { recent, workouts: logged.map(({ routine_id, start_time, end_time, created_at }) => ({ routineId: typeof routine_id === "string" ? routine_id : null, startedAt: at(start_time), savedAt: at(created_at) || at(end_time) })) };
 }
 
 /** `original` is the calendar's own text when the person changed the session here. */

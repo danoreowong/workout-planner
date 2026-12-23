@@ -15,10 +15,10 @@ export type Plan = { exercises: PlannedExercise[]; notes: string[]; problems: Pr
 
 const MAX_LINES = 100, MAX_LINE = 400, MAX_SETS = 12, MAX_TOTAL_SETS = 30, MAX_REPS = 100, MAX_KG = 600, MAX_SECONDS = 3600;
 
-const NUM = String.raw`\d+(?:[.,]\d+)?`, UNIT = String.raw`(?:kgs?|kilos?|lbs?|pounds?)\b`, X = String.raw`\s*[x×*]\s*`, DASH = String.raw`\s*[-–—]\s*`;
+const NUM = String.raw`\d+(?:[.,]\d+)?`, UNIT = String.raw`(?:(?:kgs?|kilos?|lbs?|pounds?)\b|#)`, X = String.raw`\s*[x×*]\s*`, DASH = String.raw`\s*[-–—]\s*`;
 const WEIGHT = new RegExp(String.raw`(?:(?:bw|bodyweight)\s*\+\s*|\+\s*)?(?<![\d.,])(${NUM})\s*(${UNIT})|\b(?:bw|bodyweight)\b`, "i");
-// "2×16 kg" is not two sets of 16, hence the check that no weight unit follows.
-const SETS = new RegExp(String.raw`(?<![\d.,/])(?<![×x*]\s?)(\d+)${X}(?:(\d+)(?:${DASH}(\d+))?(?![\d.,]*\d)(?!\s*${UNIT})(?:\s*(seconds|second|secs|sec|s|minutes|minute|mins|min|m)\b)?|(amrap|max|failure)\b)`, "i");
+// "2×16 kg" is not two sets of 16, hence the check that no weight unit follows. The x in "box 3×5" is part of a word.
+const SETS = new RegExp(String.raw`(?<![\d.,/])(?<!(?<![aeiou])[×x*]\s?)(\d+)${X}(?:(\d+)(?:${DASH}(\d+))?(?![\d.,]*\d)(?!\s*${UNIT})(?:\s*(seconds|second|secs|sec|s|minutes|minute|mins|min|m)\b)?|(amrap|max|failure)\b)`, "i");
 const PER_SIDE = String.raw`(?:(?:per|each|a|/)\s*(?:leg|side|arm|hand)|each|e/s)\b`;
 const AFTER_SETS = new RegExp(String.raw`^\s*(?:reps?\b)?\s*(${PER_SIDE})?`, "i");
 const WEIGHT_NEXT = new RegExp(String.raw`^\s*,?\s*(?:@|at\b|with\b|x|×|\*)?\s*(?:${WEIGHT.source})`, "i");
@@ -31,6 +31,10 @@ const TIME = String.raw`(?:(\d+)\s*(seconds|secs|sec|s|minutes|mins|min|m)\b|(\d
 const REST = new RegExp(String.raw`,?\s*\brest(?:ing)?\s*:?\s*(?:for\s+)?${TIME}`, "i"), REST_LAST = new RegExp(String.raw`,?\s*(?<![\d:])(?<![–—-]\s?)${TIME}\s*rest\b`, "i");
 const BULLET = /^\s*(?:[-•*‣◦·–]\s+|•|\d{1,2}[.)]\s+)/;
 
+// "10 min easy bike" or "Stretch 5 min" around the lifting is a note. A plank or a carry isn't, so those words aren't here.
+const CARDIO = /\b(?:warm[- ]?up|cool[- ]?down|stretch(?:es|ing)?|mobility|foam roll(?:er|ing)?|bike|spin|run|jog|treadmill|turbo)\b/i;
+const PERCENT = /\(?@?\s*(?<![\d.,])\d+(?:[.,]\d+)?(?:\s?[-–]\s?\d+)?\s?%(?:\s?(?:of\s)?(?:e?1\s?rm|tm|max)\b)?\)?/i;
+
 class Unclear extends Error {}
 
 const number = (text: string) => Number(text.replace(",", "."));
@@ -38,7 +42,7 @@ const SETS_OF = new RegExp(String.raw`\b(\d+)\s*sets?\s*(?:of|x|×|,)?\s*(?=\d)`
 const LOOSE_SETS = new RegExp(String.raw`\d${X}\d`, "i");
 const NEXT_SETS = new RegExp(`^\\s*(?:for\\s*)?(?:${SETS.source})`, "i");
 const WARMUP_ITEMS = new RegExp(WARMUP_ITEM, "gi");
-const isLb = (unit: string) => /^(lb|pound)/i.test(unit);
+const isLb = (unit: string) => /^(lb|pound|#)/i.test(unit);
 function toKg(text: string, lb: boolean): number {
   const kg = lb ? number(text) * 0.45359237 : number(text);
   if (kg > MAX_KG) throw new Unclear(`${text} looks too heavy to be right.`);
@@ -85,7 +89,7 @@ export function readPlan(description: string): Plan {
     try {
       const exercise = readExercise(text);
       if (exercise) { plan.exercises.push({ at, line: text, ...exercise }); continue; }
-      if (isBullet && /\d/.test(text)) throw new Unclear("There are no sets and reps here, such as 3×8.");
+      if (isBullet && /\d/.test(text) && !(CARDIO.test(text) && !WEIGHT.test(text))) throw new Unclear("There are no sets and reps here, such as 3×8.");
       plan.notes.push(text);
     } catch (error) {
       if (!(error instanceof Unclear)) throw error;
@@ -113,12 +117,16 @@ function looksLikeExercise(text: string): boolean {
 }
 
 function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null {
+  // One space at a time: a long run of them made the patterns below take seconds.
+  line = line.replace(/\s+/g, " ");
   const prefix = /^([A-Z])\d[.):]?\s+(?=\D)/.exec(line);
-  let text = (prefix ? line.slice(prefix[0].length) : line)
-    .replace(SETS_OF, "$1×");
+  let text = prefix ? line.slice(prefix[0].length) : line;
+  // Each check below is a plain search that saves starting up a much larger pattern.
+  if (/set/i.test(text)) text = text.replace(SETS_OF, "$1×");
+  if (text.includes(":")) text = text.replace(/([x×*] ?)(\d+):([0-5]\d)\b/gi, (_, by, min, sec) => `${by}${Number(min) * 60 + Number(sec)}s`);
 
   let restSeconds: number | null = null;
-  const rest = REST.exec(text) ?? REST_LAST.exec(text);
+  const rest = /rest/i.test(text) ? REST.exec(text) ?? REST_LAST.exec(text) : null;
   if (rest) {
     restSeconds = rest[1] ? toSeconds(rest[1], rest[2]) : Number(rest[3]) * 60 + Number(rest[4]);
     if (restSeconds > MAX_SECONDS) throw new Unclear("The rest time looks too long to be right.");
@@ -126,7 +134,7 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   }
 
   let warmup = "";
-  const wu = WARMUP.exec(text);
+  const wu = /w(?:u|arm)/i.test(text) ? WARMUP.exec(text) : null;
   if (wu) {
     const after = text.slice(wu.index + wu[0].length);
     if (WEIGHT_NEXT.test(after)) throw new Unclear("Write warm-ups as weight × reps, such as wu 40×10, 70×5.");
@@ -149,6 +157,10 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
     weighed = true;
     if (match[1]) { lb = isLb(match[2]); weightKg = toKg(match[1], lb); } else weightKg = null;
   };
+  // The app can't know what it's a percentage of, so it's kept as a note next to the exercise.
+  const percent = head.includes("%") && PERCENT.exec(head);
+  if (percent) { cues.push(percent[0].replace(/[@()]/g, "")); head = head.slice(0, percent.index) + " " + head.slice(percent.index + percent[0].length); }
+  if (/\d\s*plates?\b/i.test(head)) throw new Unclear("Write the weight in kg or lb instead of plates, such as 100 kg or 225 lb.");
   const headWeight = WEIGHT.exec(head);
   if (headWeight) {
     const before = head.slice(0, headWeight.index), between = head.slice(headWeight.index + headWeight[0].length);
@@ -204,10 +216,10 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   if (!weighed && WEIGHT.test(tail)) throw new Unclear("Put the weight next to the sets, such as 60 kg 3×5.");
 
   // "Squat 100 kh": a mistyped unit would otherwise become part of the name and the weight would be lost.
-  const stray = /\p{L}.*[\s@](\d[\d.,]*\s*\p{L}{0,3})[\s,:]*$/u.exec(head);
+  const stray = /\d/.test(head) && /\p{L}.*[\s@](\d[\d.,]*\s*\p{L}{0,3})[\s,:]*$/u.exec(head);
   if (stray && !/\d\s*(?:cm|mm|in|ft|m|s|deg)$/i.test(stray[1])) throw new Unclear(`“${stray[1].trim()}” isn't a weight this can read. Write it like 100 kg or 225 lb.`);
 
-  const strayAfter = !weighed && /^\s*,?\s*(?:@|at\b)?\s*(\d[\d.,]*\s*(?!(?:rm|s|m|x|h)\b)\p{L}{1,2})(?!\p{L})/iu.exec(tail);
+  const strayAfter = !weighed && /\d/.test(tail) && /^\s*,?\s*(?:@|at\b)?\s*(\d[\d.,]*\s*(?!(?:rm|s|m|x|h)\b)\p{L}{1,2})(?!\p{L})/iu.exec(tail);
   if (strayAfter) throw new Unclear(`“${strayAfter[1].trim()}” isn't a weight this can read. Write it like 100 kg or 225 lb.`);
 
   const comma = head.indexOf(",");
@@ -215,7 +227,7 @@ function readExercise(line: string): Omit<PlannedExercise, "at" | "line"> | null
   const straight = STRAIGHT_AFTER.exec(head);
   if (straight) { cues.unshift(straight[1]); head = head.slice(0, straight.index); }
   const name = tidy(head);
-  if (!/\p{L}/u.test(name)) throw new Unclear("There is no exercise name.");
+  if (!/[a-z]/i.test(name) && !/\p{L}/u.test(name)) throw new Unclear("There is no exercise name.");
   cues.push(tail);
   return { name, notes: cues.map(tidy).filter(Boolean).join(", "), sets: [...warmups(warmup, lb), ...sets], restSeconds, superset: prefix?.[1] ?? null, unit: lb ? "lb" : "kg" };
 }

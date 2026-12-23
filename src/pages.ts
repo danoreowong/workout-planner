@@ -119,9 +119,9 @@ ${lift("OHP 50 kg 4×6", [15], "Overhead Press (Barbell)", "4 sets of 6 at 50 kg
 
 const TRY_BUTTON = (kind = "") => `<p><a class="button ${kind}" href="/try">Try an example session</a></p>`;
 
-export const settingsPage = (env: Env, user: User) => page("Settings – Workout Planner", account(env, user), 200, user.connected.includes("intervals") ? SESSIONS : undefined);
+export const settingsPage = (env: Env, user: User, matches: Matches, notice: string | null) => page("Settings – Workout Planner", sessionNotice(notice) + account(env, user, matches), 200, user.connected.includes("intervals") ? SESSIONS : undefined);
 
-function account(env: Env, user: User): string {
+function account(env: Env, user: User, matches: Matches = new Map()): string {
   const connected = user.connected.includes("intervals"), open = isReady(env, "intervals");
   const intervals = connected
     ? `<p><strong>Connected.</strong> The app can read your planned sessions but never change your calendar.</p>${button("/disconnect/intervals", "Disconnect", "quiet")}`
@@ -133,6 +133,7 @@ ${connected ? "" : `${open ? `<section class="split"><h2>intervals.icu</h2><div>
 <section class="split"><h2>${open ? "Not on intervals.icu?" : "Try it now"}</h2><div><p>See how it works with a session you can edit. It goes to your Hevy account like a real one.</p>${TRY_BUTTON(open ? "quiet" : "")}</div></section>`}
 ${connected || !open ? `<section class="split"><h2>intervals.icu</h2><div>${intervals}</div></section>` : ""}
 <section class="split"><h2>Hevy</h2><div><p><strong>Connected.</strong> To end access from Hevy's side too, open your Hevy profile settings and find “Apps and AI plugins”.</p></div></section>
+${matches.size ? rememberedExercises(matches) : ""}
 <section class="split"><h2>Your account</h2><div>
 ${button("/sign-out", "Sign out", "quiet")}
 <details><summary>Delete my account</summary>
@@ -182,7 +183,7 @@ const SESSION_NOTICES: Record<string, string> = {
   some: "That exercise isn't in your Hevy list, or can't hold the weight or time you planned. Pick another.",
   too_long: "That's too much text for one session, so nothing was changed.",
   reset: "Back to the version on your calendar.",
-  forgotten: "Match removed.",
+  forgotten: "Forgotten. You'll be asked to check that exercise next time.",
   auto_on: "Auto-sync is on.",
   auto_off: "Auto-sync is off. Sessions only go to Hevy when you send them.",
   synced: "Synced.",
@@ -196,13 +197,17 @@ const SESSION_NOTICES: Record<string, string> = {
   refused: "Hevy didn't accept this routine, so nothing was changed. Please try again, or check the exercises.",
   unknown: "Hevy didn't confirm this in time. It may have worked, so check Hevy. If it isn't there, wait a minute and send again.",
 };
-const sessionNotice = (notice: string | null) => notice && Object.hasOwn(SESSION_NOTICES, notice) ? `<p class="notice" role="status">${SESSION_NOTICES[notice]}</p>` : "";
+/** With a link to the line it's about, which may be a long way down on a phone. */
+function sessionNotice(notice: string | null, rows: Row[] = []): string {
+  if (!notice || !Object.hasOwn(SESSION_NOTICES, notice)) return "";
+  const about = notice === "choose" || notice === "some" ? rows.find(row => row.open && row.at !== null) : notice === "check" ? rows.find(row => row.last) : undefined;
+  return `<p class="notice" role="status">${SESSION_NOTICES[notice]}${about ? ` <a href="#line-${about.at}">Go to it</a>` : ""}</p>`;
+}
 
 export function sessionsPage(view: SessionsView): Response {
   const { sessions, open, matches, sync } = view;
   // Whatever auto-sync is waiting for comes first, and isn't contradicted by a "Synced".
   const held = sync?.auto && sync.held, notice = view.notice === "synced" && sync?.due ? "retry" : view.notice === "synced" && held ? null : view.notice;
-  const saved = [...matches.values()];
   // The session in Hevy, or due there, then the rest in the order auto-sync will take them.
   const undone = sessions.filter(({ state }) => state !== "done"), current = undone.find(({ state }) => state === "sent" || state === "changed") ?? undone[0];
   const queue = [current, ...undone.filter(item => item !== current)], auto = Boolean(sync?.auto && !held);
@@ -210,14 +215,13 @@ export function sessionsPage(view: SessionsView): Response {
   const isOpen = ({ session }: Listed) => session.id === open?.session.id, opened = sessions.find(isOpen), others = sessions.filter(item => !isOpen(item));
   // The offer comes right after a first real send. Before that, it would only be in the way.
   const syncFirst = sync && (sync.auto || current?.state === "sent");
-  return page("Your next gym session – Workout Planner", `${sessionNotice(notice)}<h1>Your next gym session</h1>
+  return page("Your next gym session – Workout Planner", `${sessionNotice(notice, open?.rows)}<h1>Your next gym session</h1>
 ${syncFirst && (held || !sync.auto) ? syncSection(sync) : ""}
 ${open && opened ? editorSection(open, "/sessions", `<input type="hidden" name="event" value="${escape(open.session.id)}">`, after(opened)) : ""}
 ${others.map(item => sessionLine(item, matches, after(item))).join("\n")}
 ${sessions.length ? "" : `<p>There are no gym sessions on your intervals.icu calendar for the next two weeks. Add one with the type Weight Training, with each exercise on its own line, such as “- Squat 60 kg 3×5”.</p>
 <p><a class="button" href="https://intervals.icu">Open intervals.icu</a></p>${TRY_BUTTON("quiet")}`}
 ${sync && !(syncFirst && (held || !sync.auto)) && sessions.length ? syncSection(sync) : ""}
-${saved.length ? `<section class="split"><h2>Exercise names</h2><details><summary>Show ${saved.length === 1 ? "1 name" : `${saved.length} names`}</summary><ul class="saved">${saved.map(savedMatch).join("")}</ul></details></section>` : ""}
 <p><a href="/plan-with-ai">Plan with an AI assistant</a></p>`, 200, SETTINGS);
 }
 
@@ -249,8 +253,15 @@ function ago(at: number): string {
 
 const KIND_HINT: Record<Kind, string> = { weight: "with weight", reps: "no weight", time: "timed", weight_time: "timed, with weight" };
 
-const savedMatch = ({ key, kind, title }: Match) => `<li><span><b>${escape(title)}</b><br>for “${escape(key)}” ${KIND_HINT[kind]}</span>
-<form method="post" action="/matches/forget"><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Remove the match for ${escape(key)}">Remove</button></form></li>`;
+/** Which Hevy exercise each name in the person's plans means. They change one from a session, where they can see what it does. */
+function rememberedExercises(matches: Matches): string {
+  const all = [...matches.values()], twice = (key: string) => all.filter(match => match.key === key).length > 1;
+  return `<section class="split"><h2>Exercises it remembers</h2><div>
+<p>The names in your plans, and the Hevy exercise each one uses. There's nothing to do here. To change one, tap “Change” next to it in a session.</p>
+<details><summary>Show ${all.length === 1 ? "1 exercise" : `${all.length} exercises`}</summary><ul class="saved">${all.map(({ key, kind, title }) => `<li><span>“${escape(key)}”${twice(key) ? ` ${KIND_HINT[kind]}` : ""} is <b>${escape(title)}</b></span>
+<form method="post" action="/matches/forget"><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Forget ${escape(key)}">Forget</button></form></li>`).join("")}</ul>
+<p>If you forget one, you'll be asked to check it the next time it's in a session.</p></details></div></section>`;
+}
 
 /** `after` is what auto-sync sends before this one: empty when this is next, null when auto-sync isn't going to send it. */
 function whereItIs(session: Session, state: SessionState, after: string | null): string {
@@ -269,7 +280,10 @@ function sessionLine({ session, plan, state }: Listed, matches: Matches, after: 
 <p>${whereItIs(session, state, toCheck && after !== null ? null : after)}${toCheck ? ` ${toCheck === 1 ? "1 thing" : `${toCheck} things`} to check first.` : ""}</p></div></section>`;
 }
 
-/** The session as it will be in Hevy. Every line can be changed where it stands, and one tap sends it. */
+/**
+ * The session as it will be in Hevy. Every line can be changed where it stands, and one tap sends it.
+ * Pages open wherever the answer to a tap is: "Change" goes to that exercise, and everything else to the message about what happened.
+ */
 function editorSection(view: EditorView, action: string, carried: string, after: string | null): string {
   const { session, plan, rows, matches, assumed, adding, templates, hash, routine, state, seen, replaces, update, changedInHevy, handOver } = view;
   const editing = adding && rows.length > 0 || rows.some(({ open, match, exercise }) => open && exercise && match), typed = session.typed;
@@ -277,17 +291,17 @@ function editorSection(view: EditorView, action: string, carried: string, after:
   const queued = after && state !== "sent" && state !== "changed", send = !editing && state !== "sent" && plan.exercises.length > 0;
   const where = queued ? "" : replaces === null ? handOver ? "" : "This makes a new routine in a Hevy folder called “Up next”."
     : update ? `This updates the routine “${escape(replaces)}”.` : `This replaces “${escape(replaces)}” in the routine this app fills. Workouts you've already logged aren't affected.`;
-  return `<section class="split session" id="session"><h2>${typed ? "In Hevy" : day(session.date, true)}</h2><form method="post" action="${action}#session">${carried}
+  return `<section class="split session"><h2>${typed ? "In Hevy" : day(session.date, true)}</h2><form method="post" action="${action}${typed ? "#result" : ""}">${carried}
 ${seen ? `<input type="hidden" name="seen" value="${seen}">` : ""}<input type="hidden" name="hash" value="${hash ?? ""}"><button name="do" value="save" hidden>Save</button>
 <h3>${escape(typed ? sessionTitle(session) : session.name || "Gym session")}</h3>
 ${typed ? "" : `<p>${whereItIs(session, state, after)}</p>`}
 ${session.original === undefined || typed ? "" : `<p>You changed this here. Your calendar still has the original. <button class="link inline" name="do" value="reset">Use the calendar version</button></p>`}
 ${assumed.length && !editing ? "<p>Check that each name below is the exercise you meant. You only do this once per name.</p>" : ""}
-<ul class="rows">${rows.map((row, i) => rowItem(row, i, matches, Boolean(typed))).join("\n")}
-${adding ? `<li><fieldset><legend>Add an exercise</legend>${hiddenFields("new")}<input type="hidden" name="pick"><input type="hidden" name="other"><label for="new">Name, weight, sets × reps</label><input id="new" name="line" maxlength="400" placeholder="Face pull 15 kg 3×15" autocomplete="off"></fieldset></li>` : ""}</ul>
+<ul class="rows">${rows.map((row, i) => rowItem(row, i, action, Boolean(typed))).join("\n")}
+${adding ? `<li id="add"><fieldset><legend>Add an exercise</legend>${hiddenFields("new")}<input type="hidden" name="pick"><input type="hidden" name="other"><label for="new">Name, weight, sets × reps</label><input id="new" name="line" maxlength="400" placeholder="Face pull 15 kg 3×15" autocomplete="off"></fieldset></li>` : ""}</ul>
 ${templates.length ? `<datalist id="exercises">${templates.map(({ title }) => `<option value="${escape(title)}">`).join("")}</datalist>` : ""}
 ${editing ? `<p class="row"><button name="do" value="save">Save</button><button class="quiet" name="do" value="cancel">Cancel</button></p>`
-    : `<p><button class="link" name="change" value="new">Add an exercise</button></p>`}
+    : `<p><button class="link" name="change" value="new" formaction="${action}#add">Add an exercise</button></p>`}
 ${plan.exercises.some(({ restSeconds }) => restSeconds === null) && !editing ? `<p>Rest is ${minutes(DEFAULT_REST)} unless your plan says otherwise, such as “rest 3 min”.</p>` : ""}
 ${notes.length ? `<p class="routine-notes">${notes.map(escape).join("<br>")}</p>` : ""}
 ${send ? `${changedInHevy ? "<p><strong>You've changed this routine in Hevy</strong> since it was last sent. Sending replaces your changes.</p>" : ""}
@@ -300,17 +314,17 @@ ${where ? `<p>${where}</p>` : ""}
 
 const hiddenFields = (at: number | string) => `<input type="hidden" name="at" value="${at}">`;
 
-function rowItem({ at, line, exercise, problem, match, last, open, options }: Row, i: number, matches: Matches, typed: boolean): string {
+function rowItem({ at, line, exercise, problem, match, last, open, options }: Row, i: number, action: string, typed: boolean): string {
   const lineField = `<label for="line${i}">In your plan</label><input id="line${i}" name="line" value="${escape(line)}" maxlength="400" autocomplete="off" spellcheck="false">`;
   if (!exercise) return `<li>${at === null ? `<p><strong>Not included:</strong> “${escape(line)}” ${escape(problem!)}</p>`
-    : `<fieldset><legend>This line isn't included yet</legend>${hiddenFields(at)}<input type="hidden" name="pick"><input type="hidden" name="other"><p>${escape(problem!)}</p>${lineField}<button class="quiet" name="do" value="save">Fix this line</button></fieldset>`}</li>`;
+    : `<fieldset id="line-${at}"><legend>This line isn't included yet</legend>${hiddenFields(at)}<input type="hidden" name="pick"><input type="hidden" name="other"><p>${escape(problem!)}</p>${lineField}<button class="quiet" name="do" value="save">Fix this line</button></fieldset>`}</li>`;
   const sets = `${escape(describeSets(exercise))}, ${minutes(exercise.restSeconds ?? DEFAULT_REST)} rest${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}${last ? `<br><strong>You did ${escape(last)} last time. Is this right?</strong>` : ""}`;
-  if (!open) return `<li class="row-item"><div><b>${escape(match!.title)}</b><br>${sets}</div><button class="link" name="change" value="${at}" aria-label="Change ${escape(match!.title)}">Change</button></li>`;
+  if (!open) return `<li class="row-item" id="line-${at}"><div><b>${escape(match!.title)}</b><br>${sets}</div><button class="link" name="change" value="${at}" formaction="${action}#line-${at}" aria-label="Change ${escape(match!.title)}">Change</button></li>`;
   const select = `<label for="pick${i}">Exercise in Hevy</label>
 <select id="pick${i}" name="pick">${match ? "" : `<option value="">${options.length ? "Choose one" : "No close match, search below"}</option>`}${options.map(({ id, title }) => `<option value="${escape(id)}"${id === match?.templateId ? " selected" : ""}>${escape(title)}</option>`).join("")}</select>
 <details${options.length ? "" : " open"}><summary>Not in this list?</summary><label for="other${i}">Search all your Hevy exercises</label><input id="other${i}" name="other" list="exercises" maxlength="200" autocomplete="off"></details>
 <p class="hint">Used whenever your plan says “${escape(exercise.name)}”.</p>`;
-  return `<li><fieldset><legend>${match ? `Change ${escape(match.title)}` : `What is “${escape(exercise.name)}” in Hevy?`}</legend>${hiddenFields(at!)}
+  return `<li id="line-${at}"><fieldset><legend>${match ? `Change ${escape(match.title)}` : `What is “${escape(exercise.name)}” in Hevy?`}</legend>${hiddenFields(at!)}
 ${select}
 ${match ? `${lineField}<p class="hint">${typed ? "" : "Only for this session. Your calendar stays as it is. "}Clear it to leave the exercise out.</p>` : `<input type="hidden" name="line" value="${escape(line)}"><p>${sets}</p>`}</fieldset></li>`;
 }
@@ -325,7 +339,7 @@ const exerciseList = (plan: Plan, matches: Matches, rest = false) => plan.exerci
   return `<li><b>${escape(match?.title ?? exercise.name)}</b><br>${escape(describeSets(exercise))}${rest ? `, ${minutes(exercise.restSeconds ?? DEFAULT_REST)} rest` : ""}${exercise.notes ? `<br>${escape(exercise.notes)}` : ""}</li>`;
 }).join("")}</ul>${rest && plan.exercises.some(({ restSeconds }) => restSeconds === null) ? `<p>Rest is ${minutes(DEFAULT_REST)} unless your plan says otherwise, such as “rest 3 min”.</p>` : ""}` : "";
 
-export function demoPage(env: Env, user: User | null, { days, text, session, plan, matches, toAsk, done }: Demo): Response {
+export function demoPage(env: Env, user: User | null, { days, text, session, plan, matches, toAsk, done, unit }: Demo): Response {
   const when = (date: string) => day(date, true), next = days[2];
   const state = (i: number, gym: boolean) => !gym ? "" : i === 0 ? (done ? "Done" : "In Hevy now") : done ? "In Hevy now" : "Next";
   return page("Demo – Workout Planner", `<h1>See how it works</h1>
@@ -335,7 +349,7 @@ export function demoPage(env: Env, user: User | null, { days, text, session, pla
 ${done ? "" : `<form method="post" action="/demo#result">
 <label for="text">Strength A, as you'd write it on your calendar</label>
 <textarea id="text" name="text" rows="8" maxlength="5000" spellcheck="false">${escape(text)}</textarea>
-<p>Change a weight, add an exercise, or delete a “kg” to see what happens.</p>
+<p>Change a weight, add an exercise, or delete a “${unit}” to see what happens.</p>
 <button class="quiet">Read my changes</button></form>`}</div></section>
 <section class="split" id="result"><h2>2. It's ready in Hevy</h2><div>
 <h3>${escape(sessionTitle(session))}</h3>
@@ -356,11 +370,11 @@ export function tryPage(notice: string | null, view: EditorView): Response {
   const text = escape(view.session.description);
   return page("Try an example session – Workout Planner", `<h1>Try an example session</h1>
 <p class="lead">This is how a gym session looks on an intervals.icu calendar. Send it to Hevy as it is, or change it first.</p>
-<section class="split"><h2>The plan</h2><form method="post" action="/try#session">
+<section class="split"><h2>The plan</h2><form method="post" action="/try#result">
 <label for="text">One exercise per line, starting with a dash</label>
 <textarea id="text" name="text" rows="9" maxlength="5000" spellcheck="false">${text}</textarea>
 <button class="quiet">Read my changes</button></form></section>
-${sessionNotice(notice)}${editorSection(view, "/try", `<input type="hidden" name="text" value="${text}">`, null)}`, 200, SETTINGS);
+<div id="result">${sessionNotice(notice, view.rows)}${editorSection(view, "/try", `<input type="hidden" name="text" value="${text}">`, null)}</div>`, 200, SETTINGS);
 }
 
 export const trySentPage = (env: Env, user: User, date: string) => page("Sent to Hevy – Workout Planner", `<h1>It's in Hevy</h1>
@@ -389,7 +403,7 @@ export function privacyPage(env: Env): Response {
   const email = env.CONTACT_EMAIL && escape(env.CONTACT_EMAIL);
   const contact = email ? `<a href="mailto:${email}">${email}</a>` : `<a href="${REPO}/issues">open an issue on GitHub</a> (it's public, so leave out anything private)`;
   const rows = [
-    ["Hevy user ID and unit preference (kg or lb)", "Hevy", "To identify your account and show weights in your units"],
+    ["Hevy user ID", "Hevy", "To identify your account"],
     ["Hevy access and refresh tokens", "Hevy", "To create and update routines for you"],
     ["intervals.icu athlete ID and access token", "intervals.icu", "To read your planned gym sessions and to be told when they change"],
     ["Planned gym sessions for the next 14 days: name, date, duration, description", "intervals.icu", "To fill your “Up next” routines. The app stores each session's ID and date and a fingerprint (hash) of its description, not the text"],
@@ -400,11 +414,13 @@ export function privacyPage(env: Env): Response {
     ["ID of the routine the app fills, and a fingerprint (hash) of what it last wrote there", "Hevy", "To update the right routine, never touch any others, and notice if you've changed it"],
     ["ID and date of each planned session you've done", "Hevy and intervals.icu", "To move on to your next session. Deleted 30 days after the session"],
     ["Whether auto-sync is on, when it last ran and whether it's waiting for you", "You", "To sync the way you chose"],
-    ["Your time zone, estimated from your internet connection when you turn auto-sync on or off", "Cloudflare", "To know when your day starts"],
+    ["Your time zone, estimated from your internet connection. Stored only if you use auto-sync", "Cloudflare", "To know when your day starts"],
+    ["Your internet (IP) address", "Your browser", "To slow down anyone sending far too many requests before they sign in. Counted for a minute by Cloudflare, not stored by the app"],
+    ["The country you're visiting from", "Cloudflare", "To show the demo and example in kg or lb. Not stored"],
   ];
   return page("Privacy notice – Workout Planner", `<article>
 <h1>Privacy notice</h1>
-<p>Last updated: 22 December 2026</p>
+<p>Last updated: 23 December 2026</p>
 <p>Workout Planner copies planned gym sessions from your intervals.icu calendar into your Hevy account as routines. It is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
 <h2>What the app collects</h2>
 <table><thead><tr><th scope="col">Data</th><th scope="col">From</th><th scope="col">Why</th></tr></thead><tbody>
@@ -422,7 +438,7 @@ ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("\n")}
 <h2>Security</h2>
 <p>Tokens are encrypted at rest and used only on the server, never in your browser. All traffic uses HTTPS.</p>
 <h2>How long it is kept</h2>
-<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
+<ul><li>While your accounts are connected.</li><li>When you disconnect intervals.icu, its token is deleted straight away. When you delete your account here, everything stored about you is deleted straight away. Routines already in Hevy stay there.</li><li>When you end access in Hevy's own settings, the Hevy tokens are deleted as soon as Hevy turns the app away, and the rest 30 days after your last visit unless you connect again.</li><li>Accounts with no activity for 12 months are deleted.</li><li>Cloudflare may keep database backups for up to 30 days and error logs for up to 7 days before they expire.</li></ul>
 <h2>Your rights</h2>
 <p>You can ask to see, correct or delete your data, object to its use, or take a copy. You can end access at any time by deleting your account here, or in your Hevy or intervals.icu settings. To make a request, ${contact}. You can also complain to the Information Commissioner's Office at <a href="https://ico.org.uk">ico.org.uk</a>.</p>
 <h2>Children</h2>

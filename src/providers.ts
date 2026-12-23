@@ -9,7 +9,8 @@ export class ProviderError extends Error {
 }
 /** The person has to approve access again. */
 export class AccessEnded extends Error {
-  constructor(readonly provider: Provider) { super(`${provider} access has ended`); }
+  /** `refused` when the service itself said the stored token is no good any more. */
+  constructor(readonly provider: Provider, readonly refused = false) { super(`${provider} access has ended`); }
 }
 
 const TIMEOUT_MS = 8_000, WRITE_TIMEOUT_MS = 20_000;
@@ -49,8 +50,8 @@ async function requestGrant(env: Env, provider: Provider, fields: Record<string,
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 400 && fields.refresh_token) throw new AccessEnded(provider);
+    const { error } = await readJson(response).catch(() => ({ error: null }));
+    if (response.status === 400 && fields.refresh_token) throw new AccessEnded(provider, error === "invalid_grant");
     throw new ProviderError(`${provider} token request returned ${response.status}`);
   }
   const data = await readJson(response);
@@ -91,18 +92,11 @@ export async function revokeIntervals(accessToken: string): Promise<void> {
 const text = (value: unknown) => typeof value === "string" && value ? value : typeof value === "number" ? String(value) : null;
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
-  const reader = response.body?.getReader();
-  const decoder = new TextDecoder();
-  let body = "", size = 0;
-  while (reader) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY) { await reader.cancel(); throw new ProviderError("response too large"); }
-    body += decoder.decode(value, { stream: true });
-  }
+  if (Number(response.headers.get("Content-Length") ?? 0) > MAX_BODY) { await response.body?.cancel(); throw new ProviderError("response too large"); }
+  const body = await response.text();
+  if (body.length > MAX_BODY) throw new ProviderError("response too large");
   try {
-    const data: unknown = JSON.parse(body + decoder.decode());
+    const data: unknown = JSON.parse(body);
     if (data && typeof data === "object") return data as Record<string, unknown>;
   } catch {}
   throw new ProviderError("response was not JSON");

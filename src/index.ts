@@ -1,6 +1,7 @@
+import { readAccount } from "./account";
 import { asset } from "./assets";
-import { demo, DEMO_A } from "./demo";
-import { EXAMPLE } from "./guide";
+import { demo } from "./demo";
+import { EXAMPLE, EXAMPLE_LB } from "./guide";
 import { assistantPage, demoPage, settingsPage, tryPage, trySentPage } from "./pages";
 import { randomToken, sameSecret, sha256 } from "./crypto";
 import { lazily, openEditor, readChanges, type Changes, type Editor } from "./editor";
@@ -10,8 +11,8 @@ import { day, type HevyRoutine } from "./routine";
 import { listRoutines, readRoutine, readSlot, sendRoutine, type Outcome } from "./send";
 import { prepare, upcoming } from "./session";
 import { recentWork, type PlannedSession, type Recent } from "./sources";
-import { accessToken, cleanUp, currentToken, deleteUser, endSession, forgetMatch, readMatches, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
-import { dayIn, noteDone, readSync, runDue, setAuto, syncIfDue, syncNow } from "./sync";
+import { accessToken, cleanUp, deleteUser, endSession, forgetMatch, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
+import { DAY_STARTS, dayIn, noteDone, runDue, setAuto, settle, setTimeZone, syncIfDue, syncNow } from "./sync";
 import { webhook } from "./webhooks";
 import { accessEndedPage, homePage, messagePage, privacyPage, sessionsPage, type Notice, type SessionState } from "./pages";
 
@@ -45,7 +46,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const session = cookies.get(SESSION);
   const user = () => session ? userForSession(env, session) : Promise.resolve(null);
 
-  if (pathname === "/demo" && ["GET", "HEAD", "POST"].includes(request.method)) return showDemo(env, request, await user());
+  const ours = request.headers.get("Origin") === env.APP_ORIGIN, blocked = () => messagePage("Request blocked", "That request didn't come from this site.", 403);
+
+  if (pathname === "/demo" && ["GET", "HEAD", "POST"].includes(request.method)) {
+    if (request.method === "POST" && !ours) return blocked();
+    const current = await user();
+    return (request.method === "POST" && await tooMany(env, request, current)) || showDemo(env, request, current);
+  }
 
   if (request.method === "GET" || request.method === "HEAD") {
     if (pathname === "/") {
@@ -55,8 +62,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (pathname === "/settings" || pathname === "/try" || pathname === "/try/sent") {
       const current = await user();
       if (!current) return pathname === "/try" ? redirect("/demo") : goHome("sign_in_first");
-      if (pathname === "/settings") return settingsPage(env, current);
-      return pathname === "/try" ? tryIt(env, current, todayFor(request), null) : trySentPage(env, current, day(todayFor(request), true));
+      if (pathname === "/settings") return settingsPage(env, current, (await readAccount(env, current.id)).matches, searchParams.get("notice"));
+      return pathname === "/try" ? tryIt(env, current, request, null) : trySentPage(env, current, day(todayFor(request), true));
     }
     if (pathname === "/privacy") return privacyPage(env);
     if (pathname === "/plan-with-ai") return assistantPage();
@@ -64,7 +71,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const current = await user();
       if (!current) return goHome("sign_in_first");
       if (!current.connected.includes("intervals")) return redirect("/");
-      return sessions(env, current, todayFor(request), searchParams, null);
+      return sessions(env, current, request, searchParams, null);
     }
     const file = asset(new URL(request.url));
     if (file) return file;
@@ -74,30 +81,32 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       if (!isReady(env, provider)) return messagePage("Not open yet", "This sign-in isn't set up yet. Check back soon.", 503);
       const current = provider === "intervals" ? await user() : null;
       if (provider === "intervals" && !current) return goHome("sign_in_first");
-      return auth[2] ? finishAuth(env, provider, searchParams, cookies, current) : startAuth(env, provider);
+      return auth[2] ? await tooMany(env, request, current) ?? finishAuth(env, provider, searchParams, cookies, current) : startAuth(env, provider);
     }
   }
 
   if (request.method === "POST" && ["/sign-out", "/disconnect/intervals", "/account/delete", "/matches/forget", "/sessions", "/auto-sync", "/sync", "/try"].includes(pathname)) {
-    if (request.headers.get("Origin") !== env.APP_ORIGIN) return messagePage("Request blocked", "That request didn't come from this site.", 403);
+    if (!ours) return blocked();
     const current = await user();
     if (!session || !current) return goHome("sign_in_first", [clear(SESSION)]);
+    const refused = await tooMany(env, request, current);
+    if (refused) return refused;
     if (pathname === "/sign-out") {
       await endSession(env, session);
       return goHome("signed_out", [clear(SESSION)]);
     }
-    if (pathname === "/try") return tryIt(env, current, todayFor(request), await readForm(request));
-    if (pathname === "/sessions") return sessions(env, current, todayFor(request), new URLSearchParams(), await readForm(request));
+    if (pathname === "/try") return tryIt(env, current, request, await readForm(request));
+    if (pathname === "/sessions") return sessions(env, current, request, new URLSearchParams(), await readForm(request));
     if (pathname === "/matches/forget") {
       const form = await readForm(request);
       await forgetMatch(env, current.id, form.get("key") ?? "", form.get("kind") ?? "");
-      return redirect("/sessions?notice=forgotten");
+      return redirect("/settings?notice=forgotten");
     }
     if (pathname === "/auto-sync") {
       const on = (await readForm(request)).get("on") === "1";
       if (on && !(autoReady(env) && (await readSlot(env, current.id))?.routineId)) return redirect("/sessions?notice=send_first");
-      await setAuto(env, current.id, on, zoneOf(request));
-      if (on) await syncIfDue(env, current.id);
+      await setAuto(env, current.id, on, zoneOf(request) ?? "UTC");
+      if (on) await syncIfDue(env, current.id, true);
       return redirect(`/sessions?notice=${on ? "auto_on" : "auto_off"}`);
     }
     if (pathname === "/sync") {
@@ -106,7 +115,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     }
     await revoke(env, current);
     if (pathname === "/disconnect/intervals") {
-      await setAuto(env, current.id, false, zoneOf(request));
+      await setAuto(env, current.id, false, zoneOf(request) ?? "UTC");
       await removeConnection(env, current.id, "intervals");
       return goHome("intervals_disconnected");
     }
@@ -117,11 +126,25 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   return messagePage("Page not found", "There's nothing at this address.", 404);
 }
 
+/**
+ * Asked before every form and sign-in attempt, because database writes and sign-ins come out of limits everyone here shares.
+ * Sixty a minute is far more than a person needs. Reading a page isn't counted: it only uses that person's own Hevy allowance.
+ */
+async function tooMany(env: Env, request: Request, user: User | null): Promise<Response | null> {
+  const { success } = await env.LIMITER.limit({ key: user?.id ?? request.headers.get("CF-Connecting-IP") ?? "unknown" });
+  return success ? null : messagePage("That's a lot of requests", "Nothing was changed by this one. Please wait a minute, then try again.", 429);
+}
+
 /** Every planned session, with one of them open to check, change and send. A submitted form is applied first and the result shown in the same reply. */
-async function sessions(env: Env, user: User, today: string, params: URLSearchParams, form: URLSearchParams | null): Promise<Response> {
-  const token = await currentToken(env, user.id, "hevy"), templates = lazily(token);
-  let [planned, matches, slot, sync, { recent, workouts }] = await Promise.all([upcoming(env, user.id, today), readMatches(env, user.id), readSlot(env, user.id), readSync(env, user.id), recentWork(token)]);
-  const done = await noteDone(env, user.id, slot, workouts);
+async function sessions(env: Env, user: User, request: Request, params: URLSearchParams, form: URLSearchParams | null): Promise<Response> {
+  const account = await readAccount(env, user.id), token = await account.token("hevy"), templates = lazily(token);
+  let { matches, slot, sync } = account;
+  // The same day as auto-sync's, so a session done late at night doesn't vanish at midnight.
+  const zone = zoneOf(request), today = dayIn(zone ?? sync.timeZone ?? "UTC", Date.now() - DAY_STARTS);
+  if (sync.auto && zone && zone !== sync.timeZone) await setTimeZone(env, user.id, zone);
+  const routineNow = () => slot?.routineId ? readRoutine(token, slot.routineId) : null;
+  let [planned, { recent, workouts }, current] = await Promise.all([upcoming(account, today), recentWork(token), routineNow()]);
+  const done = await noteDone(env, user.id, slot, workouts, account.done);
   const undone = planned.filter(({ id }) => !done.has(id)), wanted = form?.get("event") ?? params.get("event");
   const inHevy = undone.find(({ id }) => slot?.routineId && id === slot.eventId);
   let open = undone.find(({ id }) => id === wanted) ?? (form ? undefined : inHevy ?? undone[0]);
@@ -136,16 +159,15 @@ async function sessions(env: Env, user: User, today: string, params: URLSearchPa
     open = applied.session;
     planned = planned.map(session => session.id === open!.id ? open! : session);
     // Auto-sync may have sent the change already.
-    if (applied.saved) [slot, sync] = await Promise.all([readSlot(env, user.id), readSync(env, user.id)]);
+    if (applied.saved && sync.auto) { ({ slot, sync } = await readAccount(env, user.id)); current = await routineNow(); }
     if (applied.saved && slot?.eventId === open.id && editor.hash && slot.sentHash === editor.hash) notice = "in_sync";
   }
   if (open) editor ??= await openEditor(open, matches, recent, templates, null);
-  const current = editor && slot?.routineId ? await readRoutine(token, slot.routineId) : null;
   const state = ({ id }: PlannedSession, hash: string | null): SessionState =>
     done.has(id) ? "done" : current && slot?.eventId === id ? slot.sentHash === hash && hash ? "sent" : "changed" : hash ? "ready" : "waiting";
   const listed = await Promise.all(planned.map(async session => {
-    const prepared = await prepare(session, matches);
-    return { ...prepared, state: state(session, session.id === open?.id ? editor!.hash : prepared.hash) };
+    const prepared = session.id === open?.id ? editor! : await prepare(session, matches);
+    return { ...prepared, state: state(session, prepared.hash) };
   }));
   return sessionsPage({
     sessions: listed, matches, notice, sync: autoReady(env) && (slot?.routineId || sync.auto) ? sync : null,
@@ -198,7 +220,7 @@ async function apply(env: Env, user: User, token: string, session: PlannedSessio
   const outcome = await sendNow(env, user, token, session, routine, form.get("routine"));
   if (outcome !== "sent") return { ...shown, notice: outcome };
   await saveMatches(env, user.id, assumed); // Sending it is the person's yes to these.
-  if (!session.typed) await syncNow(env, user.id); // Clears whatever auto-sync was waiting for.
+  if (!session.typed) await settle(env, user.id);
   return { ...shown, done: true, notice: "sent" };
 }
 
@@ -215,14 +237,13 @@ async function sendNow(env: Env, user: User, token: string, session: PlannedSess
 const TYPED = "typed", MAX_TYPED = 5_000, MAX_TEXT = 20_000;
 
 /** The same screen for a session written here, for anyone without an intervals.icu account. The text travels in the form each time and is never stored. */
-async function tryIt(env: Env, user: User, today: string, form: URLSearchParams | null): Promise<Response> {
-  const token = await currentToken(env, user.id, "hevy"), templates = lazily(token);
-  const [matches, slot, { recent }] = await Promise.all([readMatches(env, user.id), readSlot(env, user.id), recentWork(token)]);
-  const session: PlannedSession = { id: TYPED, name: "Example session", date: today, minutes: null, description: (form?.get("text") ?? EXAMPLE).slice(0, MAX_TYPED), typed: true };
+async function tryIt(env: Env, user: User, request: Request, form: URLSearchParams | null): Promise<Response> {
+  const account = await readAccount(env, user.id), { matches, slot } = account, token = await account.token("hevy"), templates = lazily(token);
+  const [{ recent }, current] = await Promise.all([recentWork(token), slot?.routineId ? readRoutine(token, slot.routineId) : null]);
+  const session: PlannedSession = { id: TYPED, name: "Example session", date: todayFor(request), minutes: null, description: (form?.get("text") ?? (unitOf(request) === "lb" ? EXAMPLE_LB : EXAMPLE)).slice(0, MAX_TYPED), typed: true };
   const applied = form?.has("do") || form?.has("change") ? await apply(env, user, token, session, matches, recent, templates, form, async () => {}) : null;
   if (applied?.done) return redirect("/try/sent");
   const editor = applied?.editor ?? await openEditor(session, matches, recent, templates, null), notice = applied?.notice ?? null;
-  const current = slot?.routineId ? await readRoutine(token, slot.routineId) : null;
   return tryPage(notice, {
     ...editor, state: "ready", seen: null, replaces: current?.title ?? null, update: current !== null && slot?.eventId === TYPED, changedInHevy: false,
     handOver: notice === "full" && !current ? await listRoutines(token) : null,
@@ -232,19 +253,22 @@ async function tryIt(env: Env, user: User, today: string, form: URLSearchParams 
 /** Without the webhook secret, auto-sync couldn't hear about calendar changes, so it isn't offered. */
 const autoReady = (env: Env) => Boolean(env.INTERVALS_WEBHOOK_SECRET);
 
-/** Open to everyone. Changes nothing, so it needs no sign-in or same-origin check. */
+/** Open to everyone, and changes nothing. */
 async function showDemo(env: Env, request: Request, user: User | null): Promise<Response> {
   const form = request.method === "POST" ? await readForm(request) : new URLSearchParams();
-  return demoPage(env, user, demo(todayFor(request), (form.get("text") ?? DEMO_A).slice(0, MAX_TYPED), form.get("done") === "1"));
+  return demoPage(env, user, demo(todayFor(request), form.get("text")?.slice(0, MAX_TYPED) ?? null, form.get("done") === "1", unitOf(request)));
 }
 
-/** The time zone Cloudflare works out for the request. Stored only when auto-sync is turned on or off. */
-function zoneOf(request: Request): string {
+/** Only for the made-up sessions. A real one says which it means. */
+const unitOf = (request: Request) => request.cf?.country === "US" ? "lb" : "kg";
+
+/** The time zone Cloudflare works out for the request. Stored only for people with auto-sync set up. */
+function zoneOf(request: Request): string | null {
   const zone = request.cf?.timezone;
   try { if (typeof zone === "string") { dayIn(zone); return zone; } } catch {}
-  return "UTC";
+  return null;
 }
-const todayFor = (request: Request) => dayIn(zoneOf(request));
+const todayFor = (request: Request) => dayIn(zoneOf(request) ?? "UTC");
 
 async function readForm(request: Request): Promise<URLSearchParams> {
   if (Number(request.headers.get("Content-Length") ?? Infinity) > 64 * 1024) throw new Error("form too large");
@@ -273,6 +297,8 @@ async function finishAuth(env: Env, provider: Provider, params: URLSearchParams,
     await saveConnection(env, user!.id, provider, grant);
     return redirect("/sessions?notice=connected", [done]);
   }
+  const before = cookies.get(SESSION);
+  if (before) await endSession(env, before); // So a replaced sign-in can't be used again.
   return goHome("signed_in", [done, cookie(SESSION, await signIn(env, grant), SESSION_DAYS * 86_400)]);
 }
 
