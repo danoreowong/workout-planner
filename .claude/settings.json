@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Bash(npx skills *)",
+      "Bash(npx skills@*)",
+      "Bash(npx -y skills *)",
+      "Bash(npx -y skills@*)",
+      "Bash(npx --yes skills *)",
+      "Bash(npx --yes skills@*)",
+      "Bash(bunx skills *)",
+      "Bash(pnpm dlx skills *)",
+      "WebFetch(domain:*.surge.sh)"
+    ]
+  }
+}
