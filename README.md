@@ -20,6 +20,7 @@ In beta. [Try the demo](https://workout-planner.danoreowong.workers.dev/demo), o
 - [x] A demo that needs no account
 - [x] Try it with an example session, without an intervals.icu account
 - [x] Auto-sync: refill when a session is logged, missed or changed
+- [x] Settle exercise names ahead of time, and learn from exercises swapped in Hevy
 
 ## How it's built
 
@@ -33,13 +34,14 @@ One Cloudflare Worker and a D1 database, on the free plan, with no runtime depen
 | `src/editor.ts` | One session on one screen: what's in it, what the person changed, and which exercises to ask about |
 | `src/session.ts` | Reads and matches one planned session, for the pages and for auto-sync |
 | `src/sync.ts` | Auto-sync: who is due, which session is next, and when to wait for the person |
+| `src/learn.ts` | With auto-sync on, settles exercise names by itself and learns from swaps made in Hevy |
 | `src/webhooks.ts` | Checks messages from Hevy and intervals.icu and marks who is due |
 | `src/store.ts` | Accounts, sessions, connections, matches and Hevy token renewal in D1 |
 | `src/count.ts` | Counts what's used, never who by |
 | `src/account.ts` | Everything stored for one person, read in one trip |
 | `src/plan.ts` | Reads the text of a planned session into exercises and sets |
 | `src/sources.ts` | Reads the calendar, Hevy's exercises and recent workouts |
-| `src/match.ts` | Suggests which Hevy exercise a name means |
+| `src/match.ts` | Works out which Hevy exercise a name means, and when it's clear enough not to ask |
 | `src/routine.ts` | Turns those into the routine Hevy takes |
 | `src/guide.ts` | Instructions people can give their own AI assistant, so it writes sessions the reader understands |
 | `src/crypto.ts` | Token encryption (AES-256-GCM) |

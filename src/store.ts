@@ -108,6 +108,10 @@ export async function saveEdit(env: Env, userId: string, { id, date }: { id: str
 
 export const forgetEdit = (env: Env, userId: string, eventId: string) => env.DB.prepare("DELETE FROM edits WHERE user_id = ? AND event_id = ?").bind(userId, eventId).run();
 
+/** Remembers that the person has looked at an unusual number in this session and it's right. */
+export const saveChecked = (env: Env, userId: string, { id, date }: { id: string; date: string }, hash: string) =>
+  env.DB.prepare("INSERT OR REPLACE INTO checked (user_id, event_id, event_date, hash) VALUES (?, ?, ?, ?)").bind(userId, id, date, hash).run();
+
 export async function saveMatches(env: Env, userId: string, matches: Match[]): Promise<void> {
   if (!matches.length) return;
   const statement = env.DB.prepare("INSERT OR REPLACE INTO matches (user_id, name_key, kind, template_id, title, updated_at) VALUES (?, ?, ?, ?, ?, ?)");
@@ -131,7 +135,7 @@ export async function cleanUp(env: Env): Promise<{ sessions: number; users: numb
   const [sessions, users] = await env.DB.batch([
     env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
     env.DB.prepare("DELETE FROM users WHERE last_seen_at < ?1 OR (last_seen_at < ?2 AND id NOT IN (SELECT user_id FROM connections WHERE provider = 'hevy')) RETURNING id").bind(now - INACTIVE_DAYS * DAY, now - ENDED_DAYS * DAY),
-    ...["done", "edits"].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE event_date < ?`).bind(new Date(now - 30 * DAY).toISOString().slice(0, 10))),
+    ...["done", "edits", "checked"].map(table => env.DB.prepare(`DELETE FROM ${table} WHERE event_date < ?`).bind(new Date(now - 30 * DAY).toISOString().slice(0, 10))),
   ]);
   return { sessions: sessions.meta.changes, users: users.results.length };
 }

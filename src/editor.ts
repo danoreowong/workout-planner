@@ -82,7 +82,7 @@ export async function openEditor(session: PlannedSession, saved: Matches, recent
     matches.set(matchKey(kind, key), match); assumed.push(match);
   }
   const prepared = await prepare(session, matches, plan);
-  const warnings = surprisesIn(plan, matches, recent);
+  const warnings = await surprisesIn(prepared, matches, recent);
   const rows: Row[] = [
     ...plan.exercises.map(exercise => {
       const { at, line } = exercise, match = matchFor(exercise, matches), refusal = refusals.get(at) ?? null, options = found.get(exercise)?.options ?? [];

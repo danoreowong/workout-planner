@@ -21,17 +21,20 @@ export const fingerprint = (routine: HevyRoutine) => sha256(JSON.stringify(routi
 
 export type HevyCopy = { id: string; title: string; folderId: number | null; createdAt: number; hash: string; exercises: Page[] };
 
+/** What Hevy holds for each exercise, as a short code. */
+export const contentHash = (exercises: Page[]) => sha256(JSON.stringify(exercises.map(e => [
+  e.exercise_template_id, e.rest_seconds ?? null, e.superset_id ?? null, list(e.pinned_notes).map(note => note.content),
+  list(e.sets).map(s => [s.type, s.weight_kg ?? null, s.reps ?? null, s.duration_seconds ?? null, (s.rep_range as Page | null)?.start ?? null, (s.rep_range as Page | null)?.end ?? null]),
+])));
+
 async function toCopy(value: unknown): Promise<HevyCopy | null> {
   const inner = value && typeof value === "object" && "routine" in value ? (value as Page).routine : value;
   const routine = (Array.isArray(inner) ? inner[0] : inner) as Page | null | undefined;
   if (!routine || typeof routine.id !== "string" || typeof routine.title !== "string") return null;
-  const exercises = list(routine.exercises).map(e => [
-    e.exercise_template_id, e.rest_seconds ?? null, e.superset_id ?? null, list(e.pinned_notes).map(note => note.content),
-    list(e.sets).map(s => [s.type, s.weight_kg ?? null, s.reps ?? null, s.duration_seconds ?? null, (s.rep_range as Page | null)?.start ?? null, (s.rep_range as Page | null)?.end ?? null]),
-  ]);
+  const exercises = list(routine.exercises);
   return {
     id: routine.id, title: routine.title, folderId: typeof routine.folder_id === "number" ? routine.folder_id : null,
-    createdAt: Date.parse(String(routine.created_at)) || 0, hash: await sha256(JSON.stringify(exercises)), exercises: list(routine.exercises),
+    createdAt: Date.parse(String(routine.created_at)) || 0, hash: await contentHash(exercises), exercises,
   };
 }
 
