@@ -6,13 +6,14 @@ import { EXAMPLE, EXAMPLE_LB } from "./guide";
 import { assistantPage, demoPage, settingsPage, tryPage, trySentPage } from "./pages";
 import { randomToken, sameSecret, sha256 } from "./crypto";
 import { lazily, openEditor, readChanges, type Changes, type Editor } from "./editor";
-import { canHold, KINDS, matchKey, type Kind, type Matches, type Template } from "./match";
+import { learn } from "./learn";
+import { canHold, KINDS, matchKey, nameKey, unmatched, type Kind, type Matches, type Template } from "./match";
 import { AccessEnded, authorizeUrl, exchangeCode, isReady, ProviderError, revokeIntervals, type Provider } from "./providers";
 import { day, type HevyRoutine } from "./routine";
 import { listRoutines, readRoutine, readSlot, sendRoutine, type Outcome } from "./send";
-import { prepare, upcoming } from "./session";
+import { exercisesHash, prepare, surprisesIn, upcoming } from "./session";
 import { recentWork, type PlannedSession, type Recent } from "./sources";
-import { accessToken, cleanUp, deleteUser, endSession, forgetEdit, forgetMatch, removeConnection, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
+import { accessToken, cleanUp, deleteUser, endSession, forgetEdit, forgetMatch, removeConnection, saveChecked, saveConnection, saveEdit, saveMatches, SESSION_DAYS, signIn, userForSession, type User } from "./store";
 import { DAY_STARTS, dayIn, noteDone, runDue, setAuto, settle, setTimeZone, syncIfDue, syncNow } from "./sync";
 import { webhook } from "./webhooks";
 import { accessEndedPage, homePage, messagePage, privacyPage, sessionsPage, type Notice, type SessionState } from "./pages";
@@ -158,6 +159,14 @@ async function sessions(env: Env, user: User, request: Request, params: URLSearc
   let [planned, { recent, workouts }, current] = await Promise.all([upcoming(account, today), recentWork(token), routineNow()]);
   const done = await noteDone(env, user.id, slot, workouts, account.done);
   const undone = planned.filter(({ id }) => !done.has(id)), wanted = form?.get("event") ?? params.get("event");
+  const again = async () => { [{ slot, sync }, current] = await Promise.all([readAccount(env, user.id), routineNow()]); };
+  const syncWith = (matches: Matches, planned: PlannedSession[]) => syncNow(env, user.id, { account: { ...account, matches, slot }, planned, recent, workouts, current, templates });
+  if (sync.auto) {
+    const learned = await learn(env, user.id, slot, matches, planned, recent, current, templates);
+    ({ matches, slot } = learned);
+    // Auto-sync may have been waiting for exactly this.
+    if (learned.changed && sync.held && !sync.due) { await syncWith(matches, planned); await again(); }
+  }
   const inHevy = undone.find(({ id }) => slot?.routineId && id === slot.eventId);
   let open = undone.find(({ id }) => id === wanted) ?? (form ? undefined : inHevy ?? undone[0]);
   if (form && !open) return redirect("/sessions?notice=not_ready");
@@ -166,13 +175,13 @@ async function sessions(env: Env, user: User, request: Request, params: URLSearc
     if (form.get("do") === "seen") { await forgetEdit(env, user.id, open.id); return redirect(`/sessions?event=${encodeURIComponent(open.id)}`); }
     const applied = await apply(env, user, token, open, matches, recent, templates, form, async changes => {
       if (changes.textChanged) await saveEdit(env, user.id, open!, open!.original ?? open!.description, changes.text);
-    }, (session, matches) => syncNow(env, user.id, { account: { ...account, matches }, planned: planned.map(other => other.id === session.id ? session : other), recent, workouts, current }));
+    }, (session, matches) => syncWith(matches, planned.map(other => other.id === session.id ? session : other)));
     if (applied.done) return redirect(`/sessions?event=${encodeURIComponent(open.id)}&notice=${applied.notice}`);
     ({ notice, editor, matches } = applied);
     open = applied.session;
     planned = planned.map(session => session.id === open!.id ? open! : session);
     // Auto-sync may have sent the change already.
-    if (applied.saved && sync.auto) [{ slot, sync }, current] = await Promise.all([readAccount(env, user.id), routineNow()]);
+    if (applied.saved && sync.auto) await again();
     if (applied.saved && slot?.eventId === open.id && editor.hash && slot.sentHash === editor.hash) notice = "in_sync";
   }
   if (open) editor ??= await openEditor(open, matches, recent, templates);
@@ -180,7 +189,8 @@ async function sessions(env: Env, user: User, request: Request, params: URLSearc
     done.has(id) ? "done" : current && slot?.eventId === id ? slot.sentHash === hash && hash ? "sent" : "changed" : hash ? "ready" : "waiting";
   const listed = await Promise.all(planned.map(async session => {
     const prepared = session.id === open?.id ? editor! : await prepare(session, matches);
-    return { ...prepared, state: state(session, prepared.hash) };
+    const toCheck = unmatched(prepared.plan.exercises, matches).length + prepared.plan.problems.length + (await surprisesIn(prepared, matches, recent)).length;
+    return { ...prepared, state: state(session, prepared.hash), toCheck };
   }));
   return sessionsPage({
     sessions: listed, matches, notice, sync: autoReady(env) && (slot?.routineId || sync.auto) ? sync : null,
@@ -222,10 +232,18 @@ async function apply(env: Env, user: User, token: string, session: PlannedSessio
   const shown = await show(null, changes), { routine, hash, assumed, warned } = shown.editor;
   if (!routine) return { ...shown, notice: "choose" };
   if (!chosen.length && hash !== form.get("hash")) return { ...shown, notice: "changed" };
-  if (chosen.length && warned) return { ...shown, notice: "check" };
+  // Any other warning was already on the page.
+  if (shown.editor.rows.some(({ exercise, last }) => last && chosen.some(({ key }) => key === nameKey(exercise!.name)))) return { ...shown, notice: "check" };
   if (action === "confirm") {
     await saveMatches(env, user.id, assumed);
+    if (warned) {
+      const checked = await exercisesHash(routine);
+      await saveChecked(env, user.id, session, checked);
+      session = { ...session, checked };
+    }
     await sync(session, shown.editor.matches);
+    // Auto-sync would still wait for a line that can't be read.
+    if (shown.editor.plan.problems.length) return { ...shown, notice: "unread" };
     return { ...shown, done: true, notice: "checked" };
   }
   if (form.has("routine") && !form.get("routine")) return { ...shown, notice: "full" };

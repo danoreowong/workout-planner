@@ -177,7 +177,8 @@ export function accessEndedPage(provider: Provider): Response {
 }
 
 export type SessionState = "waiting" | "ready" | "sent" | "changed" | "done";
-type Listed = Prepared & { state: SessionState };
+/** `toCheck` is how many things auto-sync would stop for. */
+type Listed = Prepared & { state: SessionState; toCheck: number };
 export type EditorView = Editor & {
   state: SessionState; seen: string | null; replaces: string | null; update: boolean; changedInHevy: boolean; handOver: HevyCopy[] | null;
 };
@@ -188,14 +189,14 @@ const SESSION_NOTICES: Record<string, string> = {
   saved: "Change saved.",
   in_sync: "Change saved, and Hevy is up to date.",
   updated: "Here's the session with your change. Check it, then send it.",
-  check: "One of these numbers is far from your last workout. Check it, then send again.",
+  check: "One of these numbers is far from your last workout. Check it, then try again.",
   checked: "Thanks. Auto-sync will send this session when it's next.",
   choose: "One exercise needs an answer before this can go to Hevy.",
   some: "That couldn't be saved yet. See what's needed below.",
   unread: "One line still can't be read, so it isn't included yet.",
   too_long: "That's too much text for one session, so nothing was changed.",
   reset: "Back to the version on your calendar.",
-  forgotten: "Forgotten. You'll be asked to check that exercise next time.",
+  forgotten: "Forgotten. It'll be worked out again next time.",
   auto_on: "Auto-sync is on.",
   auto_off: "Auto-sync is off. Sessions only go to Hevy when you send them.",
   synced: "Synced.",
@@ -252,7 +253,7 @@ const HELD: Record<Held, string> = {
 function syncSection({ auto, syncedAt, held, due }: SyncState): string {
   const form = (action: string, label: string, on?: string, kind = "quiet") => `<form method="post" action="${action}" data-live>${on === undefined ? "" : `<input type="hidden" name="on" value="${on}">`}<button class="${kind}">${label}</button></form>`;
   if (!auto) return `<section class="split"><h2>Auto-sync</h2><div>
-<p>Turn this on and your next gym session goes to Hevy by itself: when you change your calendar, log a workout, or a new day starts. It waits for you if a line can't be read or a number looks wrong.</p>
+<p>Turn this on and your next gym session goes to Hevy by itself: when you change your calendar, log a workout, or a new day starts. It waits for you if it isn't sure what an exercise is, a line can't be read or a number looks wrong.</p>
 ${form("/auto-sync", "Turn on auto-sync", "1", "")}</div></section>`;
   const last = syncedAt === null ? "" : ` Last synced <time datetime="${new Date(syncedAt).toISOString()}">${ago(syncedAt)}</time>.`;
   return `<section class="split"><h2>Auto-sync</h2><div>
@@ -271,10 +272,10 @@ const KIND_HINT: Record<Kind, string> = { weight: "with weight", reps: "no weigh
 function rememberedExercises(matches: Matches): string {
   const all = [...matches.values()], twice = (key: string) => all.filter(match => match.key === key).length > 1;
   return `<section class="split"><h2>Exercises it remembers</h2><div>
-<p>The names in your plans, and the Hevy exercise each one uses. There's nothing to do here. To change one, tap “Change” next to it in a session.</p>
+<p>The names in your plans, and the Hevy exercise each one uses. There's nothing to do here. To change one, tap “Change” next to it in a session, or swap the exercise in the routine in Hevy.</p>
 <details><summary>Show ${all.length === 1 ? "1 exercise" : `${all.length} exercises`}</summary><ul class="saved">${all.map(({ key, kind, title }) => `<li><span>“${escape(key)}”${twice(key) ? ` ${KIND_HINT[kind]}` : ""} is <b>${escape(title)}</b></span>
 <form method="post" action="/matches/forget" data-live><input type="hidden" name="key" value="${escape(key)}"><input type="hidden" name="kind" value="${kind}"><button class="quiet" aria-label="Forget ${escape(key)}">Forget</button></form></li>`).join("")}</ul>
-<p>If you forget one, you'll be asked to check it the next time it's in a session.</p></details></div></section>`;
+<p>If you forget one, it's worked out again the next time it's in a session. You're only asked if it isn't clear.</p></details></div></section>`;
 }
 
 /** `after` is what auto-sync sends before this one: empty when this is next, null when auto-sync isn't going to send it. */
@@ -285,13 +286,14 @@ function whereItIs(state: SessionState, after: string | null): string {
 }
 
 /** One of the other sessions, small enough to scan. */
-function sessionLine({ session, plan, state }: Listed, matches: Matches, after: string | null): string {
+function sessionLine({ session, plan, state, toCheck }: Listed, matches: Matches, after: string | null): string {
   const name = escape(session.name || "Gym session"), date = `<h2>${day(session.date, true)}</h2>`;
   if (state === "done") return `<section class="split session">${date}<p><strong>${name}</strong> is done</p></section>`;
-  const toCheck = plan.exercises.filter(exercise => !matchFor(exercise, matches)).length + plan.problems.length;
-  return `<section class="split session">${date}<div><h3><a href="/sessions?event=${encodeURIComponent(session.id)}">${name}</a></h3>
+  const link = `/sessions?event=${encodeURIComponent(session.id)}`;
+  return `<section class="split session">${date}<div><h3><a href="${link}">${name}</a></h3>
 <p>${plan.exercises.length ? plan.exercises.map(exercise => escape(matchFor(exercise, matches)?.title ?? exercise.name)).join(", ") : "No exercises found"}</p>
-<p>${whereItIs(state, toCheck && after !== null ? null : after)}${toCheck ? ` ${toCheck === 1 ? "1 thing" : `${toCheck} things`} to check first.` : ""}</p></div></section>`;
+<p>${whereItIs(state, toCheck && after !== null ? null : after)}${toCheck ? ` ${toCheck === 1 ? "1 thing" : `${toCheck} things`} to check first.` : ""}</p>
+${toCheck ? `<p><a class="button quiet" href="${link}" aria-label="Check ${name} now">Check it now</a></p>` : ""}</div></section>`;
 }
 
 /**
@@ -299,7 +301,7 @@ function sessionLine({ session, plan, state }: Listed, matches: Matches, after: 
  * All of it is one form: whatever is saved or sent, nothing typed elsewhere on the page is lost.
  */
 function editorSection(view: EditorView, action: string, carried: string, after: string | null): string {
-  const { session, plan, rows, assumed, adding, hash, routine, state, seen, replaces, update, changedInHevy, handOver } = view, typed = Boolean(session.typed);
+  const { session, plan, rows, assumed, adding, hash, routine, state, seen, replaces, update, changedInHevy, handOver, warned } = view, typed = Boolean(session.typed);
   const notes = plan.notes.filter(note => !plan.problems.some(({ line }) => line === note));
   const queued = after && state !== "sent" && state !== "changed", send = state !== "sent" && plan.exercises.length > 0;
   const where = queued ? "" : replaces === null ? handOver ? "" : "This makes a new routine in a Hevy folder called “Up next”."
@@ -320,7 +322,7 @@ ${send ? `${changedInHevy ? "<p><strong>You've changed this routine in Hevy</str
 ${handOver ? `<p>Everything in the routine you choose is <strong>replaced for good</strong>, now and each time you send a session. Pick one you don't need.</p>
 <fieldset><label for="routine">Routine to replace</label><select id="routine" name="routine"><option value="">Choose one</option>${handOver.map(({ id, title }) => `<option value="${escape(id)}">${escape(title)}</option>`).join("")}</select></fieldset>` : ""}
 ${where ? `<p>${where}</p>` : ""}
-<p class="row${changedInHevy || handOver || assumed.length || !routine ? "" : " stick"}">${queued && (assumed.length || !routine) ? `<button name="do" value="confirm" data-busy="Saving…">These are right</button>` : ""}<button name="do" value="send" data-busy="Sending…"${queued ? ` class="quiet"` : ""}>${queued ? "Send this one now" : handOver ? "Replace it and send" : update ? "Update in Hevy" : "Send to Hevy"}</button></p>` : ""}
+<p class="row${changedInHevy || handOver || assumed.length || !routine ? "" : " stick"}">${queued && (assumed.length || !routine || warned) ? `<button name="do" value="confirm" data-busy="Saving…">These are right</button>` : ""}<button name="do" value="send" data-busy="Sending…"${queued ? ` class="quiet"` : ""}>${queued ? "Send this one now" : handOver ? "Replace it and send" : update ? "Update in Hevy" : "Send to Hevy"}</button></p>` : ""}
 </form></section>`;
 }
 
@@ -450,10 +452,10 @@ export function privacyPage(env: Env): Response {
   const contact = email ? `email <a href="mailto:${email}">${email}</a>` : `<a href="${REPO}/issues">open an issue on GitHub</a> (it's public, so leave out anything private)`;
   const stored = [
     ["Your Hevy and intervals.icu IDs, and the access keys (tokens) they give the app", "To read your plan and fill your routine", "until you disconnect or delete your account"],
-    ["The exercise names in your plans, and the Hevy exercise each one means", "So you only confirm each name once", "until you forget one or delete your account"],
+    ["The exercise names in your plans, and the Hevy exercise each one means", "So each name only has to be settled once", "until you forget one or delete your account"],
     ["Which routine the app fills, which session is in it, and a short code (hash) for spotting changes", "To update the right routine, and to notice if you've changed it", "until you delete your account"],
     ["The text of a session you change here", "To send your version to Hevy", "for 30 days after the session"],
-    ["The ID and date of each planned session you've done", "To move on to the next one", "for 30 days after the session"],
+    ["The ID and date of each planned session you've done, or whose numbers you've said are right, with a short code (hash) for those numbers", "To move on to the next one, and not to ask twice", "for 30 days after the session"],
     ["Whether auto-sync is on, when it last ran, if it's waiting for you, and your time zone", "To sync the way you chose, when your day starts", "until you delete your account"],
     ["A record that you're signed in", "So you don't have to sign in each time", "for up to 30 days, or until you sign out"],
     ["When you joined and when you last used the app", "To delete accounts no one uses", "until you delete your account"],
@@ -462,7 +464,7 @@ export function privacyPage(env: Env): Response {
   const points = (items: string[]) => `<ul>${items.map(item => `<li>${item}</li>`).join("")}</ul>`;
   return page("Privacy notice – Workout Planner", `<h1>Privacy notice</h1>
 <p>Workout Planner is run by Dan Wong, an individual developer in the UK. To get in touch, ${contact}.</p>
-<p class="soft">Last updated 23 December 2026</p>
+<p class="soft">Last updated 29 December 2026</p>
 ${section("In short", points([
     "The app uses your data to put your next planned gym session in Hevy. It also counts how often each part of the app is used, without saying who by.",
     "It can't change your calendar. In Hevy it only changes the routine it made or you gave it, and only when you send a session or have auto-sync on.",
@@ -477,7 +479,7 @@ ${stored.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).
 <p>Access keys are encrypted and never reach your browser. All traffic uses HTTPS.</p>`)}
 ${section("Read, but not stored", points([
     "Your intervals.icu calendar for the next two weeks. The app uses the name, date, duration and description of gym sessions, and ignores the rest. If a session mentions an injury or your health, that's copied to Hevy with the rest of the text.",
-    "Your last 10 workouts and your exercise list in Hevy, to match names and to see which sessions you've done.",
+    "Your last 10 workouts, your exercise list and the routine the app fills, all in Hevy. They're used to match names, to notice what you've changed and to see which sessions you've done.",
     "Anything you type into the demo or the example session.",
     "The country you're visiting from, to choose kg or lb.",
     "The kind of browser you're using, to leave search engines and other bots out of the counts.",

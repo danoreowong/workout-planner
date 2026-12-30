@@ -1,5 +1,8 @@
 import { readAccount, type Account } from "./account";
 import { count } from "./count";
+import { lazily } from "./editor";
+import { learn } from "./learn";
+import type { Template } from "./match";
 import { AccessEnded, ProviderError } from "./providers";
 import { sessionTitle } from "./routine";
 import { markOutOfDate, readRoutine, sendRoutine, type HevyCopy, type Slot } from "./send";
@@ -37,7 +40,7 @@ export async function markDue(env: Env, by: "users.hevy_user_id" | "connections.
 }
 
 /** What a page has just read. Passing it on saves asking both services for the same things again while someone waits. */
-export type Known = { account: Account; planned: PlannedSession[]; recent: Recent; workouts: LoggedWorkout[]; current: HevyCopy | null };
+export type Known = { account: Account; planned: PlannedSession[]; recent: Recent; workouts: LoggedWorkout[]; current: HevyCopy | null; templates: () => Promise<Template[]> };
 
 /** For something the person has just done on this site. Does nothing if they haven't turned auto-sync on. */
 export async function syncNow(env: Env, userId: string, known?: Known): Promise<void> {
@@ -92,24 +95,27 @@ export async function syncIfDue(env: Env, userId: string, asked = false, known?:
 
 /** What it's waiting for the person to do, null when all is well, or a time to try again. */
 async function syncOnce(env: Env, userId: string, today: string, asked: boolean, known?: Known): Promise<Held | null | number> {
-  const account = known?.account ?? await readAccount(env, userId), { matches, slot } = account;
+  const account = known?.account ?? await readAccount(env, userId);
+  let { matches, slot } = account;
   // Auto-sync only starts after a first send by hand. If the routine is gone, the person removed it.
   if (!slot?.routineId) return "deleted";
+  const filled = slot.routineId;
   const token = await account.token("hevy");
   const [planned, { recent, workouts }, current] = known ? [known.planned, known, known.current]
-    : await Promise.all([upcoming(account, today), recentWork(token), readRoutine(token, slot.routineId)]);
+    : await Promise.all([upcoming(account, today), recentWork(token), readRoutine(token, filled)]);
   if (!current) return "deleted";
   const done = await noteDone(env, userId, slot, workouts, account.done);
-  const saved = workouts.find(({ routineId }) => routineId === slot.routineId)?.savedAt ?? 0, since = Date.now() - saved;
+  const saved = workouts.find(({ routineId }) => routineId === filled)?.savedAt ?? 0, since = Date.now() - saved;
   if (!asked && since < AFTER_WORKOUT && since > -AFTER_WORKOUT) return saved + AFTER_WORKOUT;
+  ({ matches, slot } = await learn(env, userId, slot, matches, planned, recent, current, known?.templates ?? lazily(token)));
   const waiting = planned.filter(session => !done.has(session.id));
   // Someone who sends Friday's session on a Tuesday wants to do that one first.
   const next = waiting.find(session => slot.byHand && session.id === slot.eventId) ?? waiting[0];
   if (!next) return null;
-  const { plan, routine, hash } = await prepare(next, matches);
+  const prepared = await prepare(next, matches), { plan, routine, hash } = prepared;
   if (slot.eventId === next.id && slot.sentHash === hash && hash) return null;
   const edited = current.hash !== slot.hevyHash;
-  const held = !routine ? plan.exercises.length ? "match" : "problem" : plan.problems.length ? "problem" : surprisesIn(plan, matches, recent).length ? "surprise" : null;
+  const held = !routine ? plan.exercises.length ? "match" : "problem" : plan.problems.length ? "problem" : (await surprisesIn(prepared, matches, recent)).length ? "surprise" : null;
   if (held || !routine) {
     // Hevy offers to update the routine after a workout, so once the session is done, a change isn't one to protect.
     if ((!edited || done.has(slot.eventId ?? "")) && slot.sentHash) await markOutOfDate(env, userId, token, current, sessionTitle(next));
